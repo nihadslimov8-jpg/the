@@ -20,8 +20,9 @@
   var HW = 64;            // iso half-tile width
   var HH = 32;            // iso half-tile height
   var WALL_H = 74;        // wall extrusion height
-  var MOVE_MS = 132;      // one tile per step: brisk but still readable
+  var MOVE_MS = 186;      // one tile per step: a deliberate crawl, not a sprint
   var PLAYER_SCALE = 0.80;
+  var MELEE_ARC = -0.42;  // dot(direction to beast, facing) below this = behind us
 
   var DIRV = {
     up: { x: 0, y: -1 }, down: { x: 0, y: 1 },
@@ -58,6 +59,39 @@
     coin: [0, 2], skull: [1, 2], door: [2, 2], gear: [3, 2],
     arrowUp: [4, 2], arrowLeft: [5, 2], arrowDown: [6, 2], arrowRight: [7, 2]
   };
+  // nature.png cells (see assets/nature.json)
+  var N = {
+    treeDead: [0, 0], treeGreen: [1, 0], treeAutumn: [2, 0], treeDead2: [3, 0],
+    treeDeadVine: [4, 0], treeOrange: [5, 0], stump: [6, 0], logMush: [7, 0],
+    log: [0, 1], fern: [1, 1], bush: [2, 1], bushFlower: [3, 1], tallGrass: [4, 1],
+    rockMoss: [5, 1], rockMoss2: [6, 1], rockCluster: [7, 1], rockCluster2: [0, 2],
+    rocksFlat: [1, 2], pathStones: [2, 2],
+    flowersRed: [0, 3], flowersPurple: [1, 3], flowersYellow: [2, 3],
+    mushBlue: [3, 3], mushPurple: [4, 3], mushGlow: [5, 3],
+    wallLow: [6, 3], wallHigh: [7, 3], pillarStone: [0, 4], ruinBase: [1, 4],
+    rootBase: [2, 4], rootBase2: [3, 4],
+    blockGrass: [4, 4], stoneBlock: [4, 5],
+    waterTile: [6, 5], waterTile2: [7, 5], waterTile3: [0, 6], waterTile4: [1, 6],
+    poolStone: [2, 6], stairs: [3, 6], stairs2: [4, 6], stairsCorner: [5, 6],
+    crysCyan: [6, 6], crysPink: [7, 6], crysMix: [0, 7], crysPurple: [1, 7], crysRock: [2, 7],
+    lampPost: [3, 7], lampPost2: [4, 7], jar: [5, 7], glowMushroom: [6, 7], globe: [7, 7],
+    torch: [0, 8], torch2: [1, 8], sign: [4, 8], sign2: [5, 8],
+    totem: [6, 8], totem2: [7, 8], totemGlow: [0, 9], runeStone: [1, 9],
+    carvedPillar: [2, 9], obelisk: [3, 9], shrine: [4, 9], pillarTop: [5, 9], pillarTop2: [6, 9],
+    pillarCol: [7, 9], pillarCol2: [0, 10], rubble: [1, 10], gravestone: [2, 10], gravestone2: [3, 10],
+    mushPurpleSmall: [4, 10], mushRed: [5, 10], vine: [6, 10], fern2: [7, 10],
+    glowMoss: [0, 11], glowMoss2: [1, 11], flowerPlant: [2, 11], glowRoots: [3, 11],
+    temple: [4, 11], arch: [5, 11], arch2: [6, 11], ruinGrove: [7, 11], ruinGrove2: [0, 12]
+  };
+  // ground.png cells (see assets/ground.json) — full iso diamonds for the wilds
+  var G = {
+    grass: [0, 0], moss: [1, 0], leaf: [2, 0], leafMoss: [3, 0], dirt: [4, 0],
+    flRed: [5, 0], flPurple: [0, 1], flYellow: [1, 1], stones: [2, 1],
+    water: [3, 1], water2: [4, 1], fern: [5, 1],
+    glowMoss: [0, 2], glowMoss2: [1, 2], stone1: [2, 2], stone2: [3, 2],
+    dirtTop: [4, 2], grassTop: [5, 2]
+  };
+
   // weapons.png cells (see assets/weapons.json)
   var W = {
     pickaxe: [0, 0], crowbar: [1, 0], mace: [2, 0], machete: [3, 0],
@@ -128,8 +162,11 @@
   var coinsCtx = elCoins.getContext('2d');
 
   // ---------------------------------------------------------- images
-  var IMG = { tiles: null, traps: null, props: null, items: null, player: null, monsters: null, ui: null, weapons: null };
-  var TEX = { floor: [], brick: [], cap: [], dot: null };
+  var IMG = {
+    tiles: null, traps: null, props: null, items: null, player: null,
+    monsters: null, ui: null, weapons: null, nature: null, ground: null
+  };
+  var TEX = { floor: [], brick: [], cap: [], dot: null, ground: [], wild: [] };
 
   // ---------------------------------------------------------- rng
   function mulberry32(a) {
@@ -189,11 +226,14 @@
   var S = {
     mode: 'loading', level: 1, hp: 3, maxHp: 3, battery: 100, hasKey: false,
     coins: 0, kills: 0, time: 0, totalTime: 0, soundOn: true,
-    seed: 1, goalEmbers: 0, embers: 0, score: 0
+    seed: 1, goalEmbers: 0, embers: 0, score: 0,
+    combo: 0, comboT: 0, dmgBonus: 0, blessings: 0
   };
 
   var maze = null, nextMaze = null, player = null;
   var monsters = [], pickups = [], chests = [], traps = [], props = [], lurkers = [];
+  var wild = [];             // forest that surrounds the ruin
+  var shrines = [];          // ziyarətgah: spend gold on a blessing
   var remotes = {};          // id -> remote player sprite state
   var projectiles = [], particles = [], floats = [], embers = [];
   var cam = { x: 0, y: 0 };
@@ -416,7 +456,7 @@
     }
 
     monsters = []; pickups = []; chests = []; traps = []; props = []; lurkers = [];
-    projectiles = []; particles = []; floats = [];
+    projectiles = []; particles = []; floats = []; shrines = []; wild = [];
 
     used[m.keyChest.x + ',' + m.keyChest.y] = 1;
     chests.push({ id: 'k' + m.keyChest.x + '_' + m.keyChest.y, cx: m.keyChest.x, cy: m.keyChest.y, open: false, kind: 'key', openT: 0 });
@@ -472,8 +512,18 @@
       var cm = spawnCells[mi];
       if (used[cm.x + ',' + cm.y]) continue;
       used[cm.x + ',' + cm.y] = 1;
-      monsters.push(makeMonster(types[spawned % 3], cm.x, cm.y, spawned));
+      monsters.push(makeMonster(types[spawned % 3], cm.x, cm.y, spawned, false));
       spawned++;
+    }
+    // one elite guardian per floor deep enough: tougher, richer, marked
+    if (lv >= 2 && spawnCells.length > spawned) {
+      for (var ei = spawned; ei < spawnCells.length; ei++) {
+        var em = spawnCells[ei];
+        if (used[em.x + ',' + em.y]) continue;
+        used[em.x + ',' + em.y] = 1;
+        monsters.push(makeMonster(types[lv % 3], em.x, em.y, spawned, true));
+        break;
+      }
     }
 
     // ---- decorations
@@ -497,14 +547,53 @@
       props.push({ cx: cw.x, cy: cw.y, spr: P.torch, flat: false, burn: true, wallTorch: true, twinkle: rf() * 6 });
     }
 
+    // ---- ziyarətgahlar: spend gold for a blessing (heal / battery / might)
+    var shrineKinds = ['heal', 'battery', 'might'];
+    var shrineN = Math.min(2 + Math.floor(lv / 4), 4);
+    for (var si = 0; si < shrineN; si++) {
+      var cs = take(4); if (!cs) break;
+      shrines.push({
+        cx: cs.x, cy: cs.y, kind: shrineKinds[si % shrineKinds.length],
+        used: false, t: rf() * 6
+      });
+    }
+
+    // ---- the forest that swallows the ruin. Two rings of wild ground plus
+    // trees/rocks so the map never ends in a black void.
+    var RING = 4;
+    for (var wy = -RING; wy < m.rows + RING; wy++) {
+      for (var wx = -RING; wx < m.cols + RING; wx++) {
+        var inside = wx >= 0 && wy >= 0 && wx < m.cols && wy < m.rows;
+        if (inside) continue;
+        var edgeD = inside ? 0 : Math.max(
+          wx < 0 ? -wx : (wx >= m.cols ? wx - m.cols + 1 : 0),
+          wy < 0 ? -wy : (wy >= m.rows ? wy - m.rows + 1 : 0));
+        if (edgeD > RING) continue;
+        var hv = hash2(wx * 7 + 3, wy * 11 + 5);
+        var kind = hv < 0.42 ? 0 : (hv < 0.62 ? 1 : (hv < 0.80 ? 2 : (hv < 0.92 ? 3 : 4)));
+        var tile = { gx: wx, gy: wy, kind: kind, fade: edgeD > RING - 1 ? 1 : 0, seed: hv };
+        wild.push(tile);
+        // a tree / boulder on some of the outer cells makes a real treeline
+        if (edgeD >= 2 && hash2(wx * 5 + 17, wy * 3 + 29) < 0.34) {
+          var treePool = [N.treeDead, N.treeGreen, N.treeAutumn, N.treeDead2, N.treeOrange,
+            N.treeDeadVine, N.rockMoss, N.rockCluster, N.rockCluster2, N.log, N.logMush, N.stump];
+          var tsp = edgeD >= 3 ? pick(treePool) : pick([N.stump, N.log, N.rockMoss, N.bush, N.fern]);
+          wild.push({ gx: wx, gy: wy, kind: -1, spr: tsp, flat: false, seed: hv, fade: 0 });
+        } else if (edgeD >= 2 && hash2(wx * 13 + 7, wy * 17 + 3) < 0.20) {
+          wild.push({ gx: wx, gy: wy, kind: -1, flat: false, seed: hv, fade: 0,
+            spr: pick([N.fern, N.bush, N.bushFlower, N.tallGrass, N.flowersRed, N.mushBlue, N.mushPurple]) });
+        }
+      }
+    }
+
     // ---- watchers in the void
     var per = [];
     for (var li = 0; li < 9; li++) {
       var side = li % 4, px2, py2;
-      if (side === 0) { px2 = -1.4 - rf() * 3.2; py2 = rf() * m.rows; }
-      else if (side === 1) { px2 = m.cols + rf() * 3.2; py2 = rf() * m.rows; }
-      else if (side === 2) { px2 = rf() * m.cols; py2 = -1.4 - rf() * 3.2; }
-      else { px2 = rf() * m.cols; py2 = m.rows + rf() * 3.2; }
+      if (side === 0) { px2 = -RING - 1.4 - rf() * 3.2; py2 = rf() * m.rows; }
+      else if (side === 1) { px2 = m.cols + RING + rf() * 3.2; py2 = rf() * m.rows; }
+      else if (side === 2) { px2 = rf() * m.cols; py2 = -RING - 1.4 - rf() * 3.2; }
+      else { px2 = rf() * m.cols; py2 = m.rows + RING + rf() * 3.2; }
       per.push({ gx: px2, gy: py2, seed: rf() * 100, scale: 0.7 + rf() * 0.5 });
     }
     lurkers = per;
@@ -512,18 +601,20 @@
     explored = new Uint8Array(m.cols * m.rows);
   }
 
-  function makeMonster(type, cx, cy, uid) {
+  function makeMonster(type, cx, cy, uid, elite) {
     var cfg = {
-      stalker: { step: 360, huntStep: 265, sight: 6.4, hp: 5 },
-      prowler: { step: 340, huntStep: 300, sight: 4.6, hp: 4 },
-      charger: { step: 400, huntStep: 320, sight: 3.8, hp: 7 }
+      stalker: { step: 420, huntStep: 300, sight: 6.4, hp: 5 },
+      prowler: { step: 400, huntStep: 340, sight: 4.6, hp: 4 },
+      charger: { step: 450, huntStep: 355, sight: 3.8, hp: 7 }
     }[type];
+    var hp = cfg.hp * (elite ? 2 : 1);
     return {
       uid: uid, type: type, cx: cx, cy: cy,
       fx: cx, fy: cy, ax: cx, ay: cy,
       dir: pick(DIRS), moving: false, t: 0,
       stepMs: cfg.step, idleStep: cfg.step, huntStep: cfg.huntStep,
-      site: cfg.sight, hp: cfg.hp, maxHp: cfg.hp,
+      site: cfg.sight * (elite ? 1.25 : 1), hp: hp, maxHp: hp,
+      elite: !!elite,
       state: 'idle', wait: 400 + rf() * 900,
       phase: rf() * 100, anim: rf() * 4,
       anchor: { x: cx, y: cy }, patrol: [], pIdx: 0,
@@ -730,7 +821,73 @@
       capMake('#475468', 53)
     ];
 
-    // ---- radial dot for glows
+    // ---- WILD GROUND: the forest floor that surrounds the ruin. Baked as full
+    // iso diamonds so the outskirts line up with the dungeon tiles exactly.
+    function bakeGround(img, cell, tint, lift, dark) {
+      var cv = document.createElement('canvas');
+      cv.width = HW * 2; cv.height = HH * 2;
+      var g = cv.getContext('2d');
+      g.save();
+      g.beginPath();
+      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
+      g.closePath();
+      g.clip();
+      g.drawImage(img, cell[0] * SRC, cell[1] * SRC, SRC, SRC, -1, -1, HW * 2 + 2, HH * 2 + 2);
+      if (tint) {
+        g.globalCompositeOperation = 'multiply';
+        g.fillStyle = tint;
+        g.fillRect(0, 0, HW * 2, HH * 2);
+        g.globalCompositeOperation = 'source-over';
+      }
+      if (lift) {
+        g.globalCompositeOperation = 'lighter';
+        g.fillStyle = lift;
+        g.fillRect(0, 0, HW * 2, HH * 2);
+        g.globalCompositeOperation = 'source-over';
+      }
+      if (dark) {
+        var dg = g.createLinearGradient(0, 0, HW * 1.8, HH * 2);
+        dg.addColorStop(0, 'rgba(0,0,0,0)');
+        dg.addColorStop(1, 'rgba(0,0,0,' + dark + ')');
+        g.fillStyle = dg;
+        g.fillRect(0, 0, HW * 2, HH * 2);
+      }
+      g.restore();
+      // soft outline keeps neighbouring diamonds readable
+      g.strokeStyle = 'rgba(12,20,14,0.22)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(HW, 0.5); g.lineTo(HW * 2 - 0.5, HH); g.lineTo(HW, HH * 2 - 0.5); g.lineTo(0.5, HH);
+      g.closePath();
+      g.stroke();
+      return cv;
+    }
+
+    TEX.ground = [];
+    if (IMG.ground) {
+      var wildSets = [
+        [G.grass, 'rgb(196,214,178)', 'rgba(18,34,12,0.10)'],
+        [G.moss, 'rgb(196,210,170)', 'rgba(16,30,14,0.10)'],
+        [G.leaf, 'rgb(224,206,176)', 'rgba(28,20,10,0.08)'],
+        [G.grass, 'rgb(184,206,170)', 'rgba(14,30,12,0.12)'],
+        [G.dirtTop, 'rgb(212,206,182)', 'rgba(24,20,12,0.10)']
+      ];
+      for (var wg = 0; wg < wildSets.length; wg++) {
+        TEX.ground.push(bakeGround(IMG.ground, wildSets[wg][0], wildSets[wg][1], null, 0.10));
+      }
+      TEX.groundDecor = [
+        bakeGround(IMG.ground, G.flRed, null, null, 0.04),
+        bakeGround(IMG.ground, G.flPurple, null, null, 0.04),
+        bakeGround(IMG.ground, G.flYellow, null, null, 0.04),
+        bakeGround(IMG.ground, G.stones, null, null, 0.04),
+        bakeGround(IMG.ground, G.glowMoss, null, 'rgba(40,90,54,0.10)', 0.02),
+        bakeGround(IMG.ground, G.glowMoss2, null, 'rgba(34,80,58,0.10)', 0.02),
+        bakeGround(IMG.ground, G.leafMoss, null, null, 0.06),
+        bakeGround(IMG.ground, G.water, 'rgb(150,205,215)', null, 0.0)
+      ];
+    }
+
+    // radial dot for glows
     var dot = document.createElement('canvas');
     dot.width = dot.height = 32;
     var dg = dot.getContext('2d');
@@ -850,10 +1007,10 @@
       minGY = Math.min(minGY, gy); maxGY = Math.max(maxGY, gy);
     }
     return {
-      x0: clamp(Math.floor(minGX) - 3, -2, maze.cols + 1),
-      x1: clamp(Math.ceil(maxGX) + 3, -2, maze.cols + 1),
-      y0: clamp(Math.floor(minGY) - 3, -2, maze.rows + 1),
-      y1: clamp(Math.ceil(maxGY) + 3, -2, maze.rows + 1)
+      x0: clamp(Math.floor(minGX) - 3, -6, maze.cols + 5),
+      x1: clamp(Math.ceil(maxGX) + 3, -6, maze.cols + 5),
+      y0: clamp(Math.floor(minGY) - 3, -6, maze.rows + 5),
+      y1: clamp(Math.ceil(maxGY) + 3, -6, maze.rows + 5)
     };
   }
 
@@ -937,6 +1094,154 @@
   }
 
   var CELL_PROP = 86;
+
+  // ---------------------------------------------------------- wilds
+  function drawWildTile(wl) {
+    var x = isoX(wl.gx, wl.gy), y = isoY(wl.gx, wl.gy);
+    var set = TEX.ground;
+    if (!set || !set.length) return;
+    var t = set[Math.abs(Math.floor(wl.seed * set.length * 7)) % set.length];
+    ctx.drawImage(t, x - HW, y - HH, HW * 2, HH * 2);
+    // occasional flowers / glow moss / water break up the repeated grass
+    var deco = TEX.groundDecor;
+    if (deco && deco.length && wl.seed > 0.66) {
+      var di2 = Math.abs(Math.floor(wl.seed * 1000)) % deco.length;
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(deco[di2], x - HW, y - HH, HW * 2, HH * 2);
+      ctx.restore();
+    }
+    if (wl.fade) {
+      // outermost ring melts into the fog instead of ending in a hard edge
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = 'rgba(18,26,20,0.55)';
+      ctx.beginPath();
+      ctx.moveTo(x, y - HH); ctx.lineTo(x + HW, y); ctx.lineTo(x, y + HH); ctx.lineTo(x - HW, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // A ring of dead ground + rubble hugging the ruin's outer wall, so the stone
+  // floor never butts straight into grass with a visible seam.
+  function drawRuinEdge(R) {
+    if (!IMG.ground) return;
+    var side = [N.rubble, N.stump, N.log, N.rockMoss, N.fern, N.bush, N.mushPurple];
+    for (var gy = R.y0; gy <= R.y1; gy++) {
+      for (var gx = R.x0; gx <= R.x1; gx++) {
+        var outside = (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows);
+        var insideFloor = !outside && maze.grid[maze.idx(gx, gy)] === 0 &&
+          (gx === 0 || gy === 0 || gx === maze.cols - 1 || gy === maze.rows - 1);
+        if (!insideFloor) continue;
+        var h = hash2(gx * 23 + 5, gy * 29 + 7);
+        var x = isoX(gx, gy), y = isoY(gx, gy);
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = 'rgba(56,62,44,0.55)';
+        ctx.beginPath();
+        ctx.moveTo(x, y - HH); ctx.lineTo(x + HW, y); ctx.lineTo(x, y + HH); ctx.lineTo(x - HW, y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawWildProp(wl) {
+    if (!IMG.nature || !wl.spr) return;
+    var x = isoX(wl.gx, wl.gy), y = isoY(wl.gx, wl.gy);
+    var s = CELL_PROP * 1.42;
+    drawShadow(x, y + HH * 0.06, s * 0.24, HH * 0.24, 0.26);
+    ctx.save();
+    ctx.globalAlpha = 0.97;
+    ctx.drawImage(IMG.nature, wl.spr[0] * SRC, wl.spr[1] * SRC, SRC, SRC,
+      x - s * 0.5, y - s * 0.80, s, s);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------- shrines
+  var SHRINE_INFO = {
+    heal: { spr: 'shrine', glow: '255,150,120', name: 'Sağlamlıq ziyarətgahı', cost: 30 },
+    battery: { spr: 'jar', glow: '150,235,190', name: 'Enerji ziyarətgahı', cost: 25 },
+    might: { spr: 'totemGlow', glow: '190,150,255', name: 'Qüdrət ziyarətgahı', cost: 45 }
+  };
+
+  function drawShrine(shr) {
+    var info = SHRINE_INFO[shr.kind] || SHRINE_INFO.heal;
+    var cell = N[info.spr] || N.shrine;
+    var x = isoX(shr.cx, shr.cy), y = isoY(shr.cx, shr.cy);
+    var s = CELL_PROP * 1.06;
+    var t = performance.now() * 0.001;
+    var pulse = 0.5 + 0.5 * Math.sin(t * 1.8 + shr.t);
+    drawShadow(x, y + HH * 0.06, s * 0.28, HH * 0.28, 0.34);
+    if (!shr.used) {
+      drawGlow(x, y - s * 0.34, s * (0.62 + pulse * 0.16), info.glow, 0.20 + pulse * 0.16);
+    }
+    ctx.save();
+    ctx.globalAlpha = shr.used ? 0.62 : 1;
+    ctx.drawImage(IMG.nature, cell[0] * SRC, cell[1] * SRC, SRC, SRC,
+      x - s * 0.44, y - s * 0.86, s * 0.88, s * 0.88);
+    ctx.restore();
+    if (!shr.used) {
+      var bobY = y - s * 0.86 + Math.sin(t * 2.2 + shr.t) * 2.5;
+      drawGlow(x, bobY, 13, info.glow, 0.55);
+    }
+  }
+
+  function shrineAt(cx, cy) {
+    for (var i = 0; i < shrines.length; i++) {
+      if (shrines[i].cx === cx && shrines[i].cy === cy) return shrines[i];
+    }
+    return null;
+  }
+
+  function useShrine(shr) {
+    if (!shr || shr.used) return;
+    var info = SHRINE_INFO[shr.kind] || SHRINE_INFO.heal;
+    if (S.coins < info.cost) {
+      flashPrompt('Qızıl azdır (' + info.cost + ' lazım)', 1300);
+      sfx('locked');
+      return;
+    }
+    if (shr.kind === 'heal' && S.hp >= S.maxHp) {
+      flashPrompt('Can artıq doludur', 1200);
+      return;
+    }
+    if (shr.kind === 'battery' && S.battery >= 99) {
+      flashPrompt('Batareya artıq doludur', 1200);
+      return;
+    }
+    if (shr.kind === 'might' && S.dmgBonus) {
+      flashPrompt('Qüdrət artıq səndədir', 1300);
+      return;
+    }
+    S.coins -= info.cost;
+    shr.used = true;
+    spawnBurst('gold', shr.cx, shr.cy, 16);
+    if (shr.kind === 'heal') {
+      S.hp = Math.min(S.maxHp, S.hp + 2);
+      flashPrompt('Ziyarətgah: can +2', 1700);
+      floatText('+2 ♥', isoX(shr.cx, shr.cy), isoY(shr.cx, shr.cy) - 30, '#ff9a94');
+      sfx('heal');
+    } else if (shr.kind === 'battery') {
+      S.battery = Math.min(100, S.battery + 60);
+      flashPrompt('Ziyarətgah: batareya +60%', 1700);
+      floatText('+60%', isoX(shr.cx, shr.cy), isoY(shr.cx, shr.cy) - 30, '#9fe6b8');
+      sfx('pickup');
+    } else {
+      S.dmgBonus = 1;
+      S.blessings++;
+      flashPrompt('Ziyarətgah: zərbələr +1 (mərhələ sonuna qədər)', 2400);
+      floatText('+1 ATK', isoX(shr.cx, shr.cy), isoY(shr.cx, shr.cy) - 30, '#c8a6ff');
+      sfx('key');
+      addFeed('Qüdrət ziyarətgahı: zərər +1', 'weapon');
+    }
+    netEvent({ t: 'shrine', x: shr.cx, y: shr.cy, k: shr.kind });
+    updateHud();
+    updatePrompt();
+  }
 
   function drawShadow(x, y, rx, ry, a) {
     ctx.fillStyle = 'rgba(4,5,9,' + (a == null ? 0.34 : a) + ')';
@@ -1191,6 +1496,18 @@
     }
     ctx.restore();
 
+    // an elite guardian is visibly bigger news than the pack
+    if (m.elite && m.state !== 'dead') {
+      var ep = 0.5 + 0.5 * Math.sin(performance.now() * 0.003 + m.phase);
+      drawGlow(x, y - scl * 0.34, scl * (0.5 + ep * 0.12), '255,120,90', 0.22 + ep * 0.14);
+      ctx.save();
+      ctx.font = '700 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(255,196,150,0.9)';
+      ctx.fillText('NƏHƏNG', x, py - (m.hp < m.maxHp ? 16 : 4));
+      ctx.restore();
+    }
+
     // hp bar once damaged
     if (m.hp < m.maxHp && m.state !== 'dead') {
       var bw = 34, bh = 4;
@@ -1321,8 +1638,9 @@
     var sc = lw / vs.w;
     lctx.setTransform(1, 0, 0, 1, 0, 0);
     lctx.globalCompositeOperation = 'source-over';
-    // Ambient floor for the darkness: never pure black, so the dungeon still reads.
-    lctx.fillStyle = '#2f3a4d';
+    // Ambient floor for the darkness: never pure black — the dungeon and the
+    // forest around it must always stay readable.
+    lctx.fillStyle = '#4b5a70';
     lctx.fillRect(0, 0, lw, lh);
 
     var pw = clamp(S.battery / 100, 0, 1);
@@ -1389,10 +1707,11 @@
       drawLightGlow(pf.x * z * sc, pf.y * z * sc, fr, '255,200,130', 0.5 * fa);
     }
 
-    // edge falloff, gentle so the room stays legible
-    var fall = lctx.createRadialGradient(px, py, R * 0.85, px, py, R * 2.0);
+    // edge falloff: gentle. The lamp lights the room, not a keyhole — the old
+    // 0.62 multiply turned every map edge into a black wall.
+    var fall = lctx.createRadialGradient(px, py, R * 1.15, px, py, R * 2.9);
     fall.addColorStop(0, 'rgba(0,0,0,0)');
-    fall.addColorStop(1, 'rgba(0,0,0,0.62)');
+    fall.addColorStop(1, 'rgba(0,0,0,0.34)');
     lctx.globalCompositeOperation = 'multiply';
     lctx.fillStyle = fall;
     lctx.fillRect(0, 0, lw, lh);
@@ -1474,11 +1793,11 @@
     var vs = viewSize();
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    var g = ctx.createRadialGradient(vs.w / 2, vs.h / 2, Math.min(vs.w, vs.h) * 0.30,
-      vs.w / 2, vs.h / 2, Math.max(vs.w, vs.h) * 0.80);
+    var g = ctx.createRadialGradient(vs.w / 2, vs.h / 2, Math.min(vs.w, vs.h) * 0.46,
+      vs.w / 2, vs.h / 2, Math.max(vs.w, vs.h) * 0.92);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.6, 'rgba(0,0,0,0.18)');
-    g.addColorStop(1, 'rgba(0,0,0,0.78)');
+    g.addColorStop(0.6, 'rgba(0,0,0,0.06)');
+    g.addColorStop(1, 'rgba(0,0,0,0.42)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, vs.w, vs.h);
     ctx.restore();
@@ -1491,9 +1810,9 @@
     var t = performance.now() * 0.0002;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     var bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bg.addColorStop(0, '#0d1420');
-    bg.addColorStop(0.45, '#0a0f18');
-    bg.addColorStop(1, '#05070c');
+    bg.addColorStop(0, '#22303f');
+    bg.addColorStop(0.45, '#1b2632');
+    bg.addColorStop(1, '#131b24');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -1504,9 +1823,9 @@
       var cx = (0.5 + Math.sin(ph) * 0.34) * canvas.width;
       var cy = (0.42 + Math.cos(ph * 1.3) * 0.26) * canvas.height;
       var rr = Math.max(canvas.width, canvas.height) * (0.30 + i * 0.09);
-      var col = i % 2 ? '70,120,190' : '150,90,60';
+      var col = i % 2 ? '86,140,206' : '166,124,86';
       var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
-      g.addColorStop(0, 'rgba(' + col + ',0.055)');
+      g.addColorStop(0, 'rgba(' + col + ',0.075)');
       g.addColorStop(1, 'rgba(' + col + ',0)');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1583,6 +1902,14 @@
     setWorldTransform();
     var R = visibleRange();
 
+    // ---- wild ground first: the forest floor under everything
+    for (var wi = 0; wi < wild.length; wi++) {
+      var wl = wild[wi];
+      if (wl.kind < 0) continue;
+      if (wl.gx < R.x0 - 1 || wl.gx > R.x1 + 1 || wl.gy < R.y0 - 1 || wl.gy > R.y1 + 1) continue;
+      drawWildTile(wl);
+    }
+
     // ---- floor
     for (var gy = R.y0; gy <= R.y1; gy++) {
       for (var gx = R.x0; gx <= R.x1; gx++) {
@@ -1590,6 +1917,9 @@
         if (maze.grid[maze.idx(gx, gy)] === 0) drawFloorTile(gx, gy);
       }
     }
+
+    // ---- stone lip where the ruin meets the forest
+    drawRuinEdge(R);
 
     // ---- ground decals + traps
     for (var ti = 0; ti < traps.length; ti++) {
@@ -1609,6 +1939,19 @@
 
     // ---- painter's algorithm over everything with height
     var drawables = [];
+
+    // forest props live under the ruin walls in depth order too
+    for (var wq = 0; wq < wild.length; wq++) {
+      var wpr = wild[wq];
+      if (wpr.kind >= 0) continue;
+      if (wpr.gx < R.x0 - 4 || wpr.gx > R.x1 + 4 || wpr.gy < R.y0 - 4 || wpr.gy > R.y1 + 4) continue;
+      drawables.push({ d: wpr.gx + wpr.gy + 0.01, k: 7, o: wpr });
+    }
+    for (var sh = 0; sh < shrines.length; sh++) {
+      var shr = shrines[sh];
+      if (shr.cx < R.x0 - 1 || shr.cx > R.x1 + 1 || shr.cy < R.y0 - 1 || shr.cy > R.y1 + 1) continue;
+      drawables.push({ d: shr.cx + shr.cy + 0.025, k: 8, o: shr });
+    }
 
     for (var wy = R.y0; wy <= R.y1; wy++) {
       for (var wx = R.x0; wx <= R.x1; wx++) {
@@ -1654,6 +1997,8 @@
       else if (it.k === 3) drawPickup(it.o);
       else if (it.k === 4) drawMonsterSprite(it.o);
       else if (it.k === 6) drawPlayerSprite(it.o, false);
+      else if (it.k === 7) drawWildProp(it.o);
+      else if (it.k === 8) drawShrine(it.o);
       else { player.invuln = invuln; drawPlayerSprite(player, true); }
     }
 
@@ -1876,6 +2221,12 @@
 
   function interact() {
     if (!player || S.mode !== 'playing' || player.moving) return;
+    var sh = shrineAt(player.cx, player.cy);
+    if (!sh) {
+      var sv = DIRV[player.dir];
+      sh = shrineAt(player.cx + sv.x, player.cy + sv.y);
+    }
+    if (sh) { useShrine(sh); return; }
     var c = chestAt(player.cx, player.cy);
     if (!c) {
       var v = DIRV[player.dir];
@@ -1932,6 +2283,19 @@
 
   function updatePrompt() {
     if (!player || !elPrompt) return;
+    var shrineNear = shrineAt(player.cx, player.cy);
+    if (!shrineNear) {
+      var sv = DIRV[player.dir];
+      shrineNear = shrineAt(player.cx + sv.x, player.cy + sv.y);
+    }
+    if (shrineNear) {
+      var si = SHRINE_INFO[shrineNear.kind] || SHRINE_INFO.heal;
+      elPrompt.textContent = shrineNear.used
+        ? si.name + ': istifadə olunub'
+        : 'E: ' + si.name + ' (' + si.cost + ' qızıl)';
+      elPrompt.classList.add('show');
+      return;
+    }
     var near = chestAt(player.cx, player.cy);
     if (!near) {
       var v = DIRV[player.dir];
@@ -1954,6 +2318,10 @@
   }
   function curWeapon() { return WEAPONS[curWeaponKey()]; }
   function hasAmmo(kind) { return kind === null || (INV.ammo[kind] || 0) > 0; }
+  // Shrine blessings and the kill combo both feed the same damage channel.
+  function bonusDmg() {
+    return (S.dmgBonus ? 1 : 0) + (S.combo >= 6 ? 1 : 0);
+  }
 
   function giveWeapon(key) {
     if (!WEAPONS[key]) return;
@@ -2023,28 +2391,43 @@
       sfx('swing');
       var v = DIRV[player.dir];
       var tx = player.cx + v.x, ty = player.cy + v.y;
-      // a small arc: the target cell plus the two cells flanking it
-      var targets = [{ x: tx, y: ty }];
-      if (v.x !== 0) { targets.push({ x: tx, y: ty - 1 }, { x: tx, y: ty + 1 }); }
-      else { targets.push({ x: tx - 1, y: ty }, { x: tx + 1, y: ty }); }
+      // Arm's length, not tile precision: anything within reach that sits in
+      // front of us (or is already on top of us) takes the hit. The old version
+      // only tested exact grid cells, so a beast sharing the player's tile was
+      // impossible to hit — the exact complaint this fixes.
+      var reach = w.reach || 1.6;
       var hitAny = false;
       for (var i = 0; i < monsters.length; i++) {
         var m = monsters[i];
         if (m.state === 'dead') continue;
-        for (var t = 0; t < targets.length; t++) {
-          if (m.cx === targets[t].x && m.cy === targets[t].y) {
-            hurtMonster(m, w.dmg, player.cx, player.cy);
-            hitAny = true;
-            break;
-          }
+        var dx = (m.fx != null ? m.fx : m.cx) - player.fx;
+        var dy = (m.fy != null ? m.fy : m.cy) - player.fy;
+        var d = Math.max(Math.abs(dx), Math.abs(dy));
+        if (d > reach) continue;
+        if (d > 0.001) {
+          var len = Math.hypot(dx, dy) || 1;
+          var facing = (dx / len) * v.x + (dy / len) * v.y;
+          if (facing < MELEE_ARC) continue;   // behind us: no free hit
+        }
+        hurtMonster(m, w.dmg + bonusDmg(), player.cx, player.cy);
+        hitAny = true;
+        // a shove makes the exchange readable instead of two sprites overlapping
+        if (d < 0.9 && m.state !== 'stagger') {
+          m.state = 'stagger';
+          m.staggerT = 210;
+          m.path = null;
+          m.moving = false;
         }
       }
       // melee also shatters crates / barrels in the arc
+      var arcCells = [{ x: tx, y: ty }, { x: player.cx, y: player.cy }];
+      if (v.x !== 0) { arcCells.push({ x: tx, y: ty - 1 }, { x: tx, y: ty + 1 }); }
+      else { arcCells.push({ x: tx - 1, y: ty }, { x: tx + 1, y: ty }); }
       for (var p2 = 0; p2 < props.length; p2++) {
         var pr = props[p2];
         if (pr.spr === P.crate) {
-          for (var t2 = 0; t2 < targets.length; t2++) {
-            if (pr.cx === targets[t2].x && pr.cy === targets[t2].y) {
+          for (var t2 = 0; t2 < arcCells.length; t2++) {
+            if (pr.cx === arcCells[t2].x && pr.cy === arcCells[t2].y) {
               pr.spr = P.crateBroken; pr.flat = true; hitAny = true;
               spawnBurst('gold', pr.cx, pr.cy, 5);
               if (rf() < 0.5) { S.coins += 3; sfx('coin'); }
@@ -2099,7 +2482,7 @@
       wx: isoX(player.fx, player.fy), wy: isoY(player.fx, player.fy) - 22,
       vx: vx, vy: vy, ang: ang,
       ox: 0, oy: 0, z: 22,
-      dmg: w.dmg, splash: w.splash || 0,
+      dmg: w.dmg + bonusDmg(), splash: w.splash || 0,
       life: w.ammo === 'bolt' ? 1.5 : (w.proj === 'flareShot' ? 1.9 : 0.9),
       owner: 'me'
     });
@@ -2203,13 +2586,35 @@
       m.deadT = 0;
       m.moving = false;
       S.kills++;
-      S.coins += 8;
-      S.score += 25;
+      // kill streak: chaining kills keeps the swing heavier for a few seconds
+      S.combo++;
+      S.comboT = 5200;
+      var gold = m.elite ? 34 : 8;
+      var pts = m.elite ? 120 : 25;
+      var dropCoin = m.elite || rf() < 0.30;
+      S.coins += gold;
+      S.score += pts;
+      if (dropCoin) {
+        pickups.push({
+          cx: m.cx, cy: m.cy, type: 'coin', elite: !!m.elite,
+          t: rf() * 6, pop: 0
+        });
+      }
+      if (m.elite) {
+        for (var eq = 0; eq < 3; eq++) spawnBurst('gold', m.cx, m.cy, 12);
+        cameraShake(7);
+        addFeed('Nəhəng canlı məhv edildi! +' + gold + ' qızıl', 'key');
+        flashPrompt('NƏHƏNG MƏHV EDİLDİ! +' + gold + ' qızıl', 2200);
+      }
+      if (S.combo >= 3) {
+        floatText('x' + S.combo, wx, wy - 26, '#ffb45c');
+        if (S.combo === 3) addFeed('3-lük seriya! Zərbələr gücləndi', 'level');
+      }
       sfx('kill');
       spawnBurst('blood', m.cx, m.cy, 18);
       spawnParticle('flash', isoX(m.cx, m.cy), isoY(m.cx, m.cy) - 18,
         { spr: W.splatter, life: 0.6, size: 84, rot: rf() * 6.28 });
-      floatText('+' + 25, wx, wy - 14, '#a8e07a');
+      floatText('+' + pts, wx, wy - 14, '#a8e07a');
       netEvent({ t: 'kill', u: m.uid, x: m.cx, y: m.cy });
       updateHud();
     }
@@ -2243,9 +2648,11 @@
 
   function monsterStep(m, nx, ny, speedMs) {
     if (player && player.cx === nx && player.cy === ny) {
+      // Landing on the hero is a wind-up, not an instant kill: this is the
+      // window where the player gets to swing first.
       m.dir = dirBetween(m.cx, m.cy, nx, ny);
       m.state = 'strike';
-      m.strikeT = 240;
+      m.strikeT = 420;
       m.moving = false;
       m.path = null;
       return;
@@ -2313,6 +2720,13 @@
       if (m.state === 'rest') {
         m.restT -= dt;
         if (m.restT <= 0) { m.state = 'idle'; m.wait = 200; }
+        continue;
+      }
+      if (m.state === 'stagger') {
+        // knocked back by a hit: brief, readable, stops the double-kill race
+        m.staggerT -= dt;
+        m.hitFlash = Math.max(m.hitFlash, 0.4);
+        if (m.staggerT <= 0) { m.state = 'rest'; m.restT = 260; }
         continue;
       }
       if (m.state === 'strike') {
@@ -2473,10 +2887,12 @@
     if (invuln > 0 || !player) return;
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
-      if (m.state === 'dead') continue;
+      if (m.state === 'dead' || m.state === 'stagger') continue;
       var d = gridDist(m.cx, m.cy, player.cx, player.cy);
       var lunging = (m.state === 'dash' || m.state === 'strike' || m.state === 'windup');
-      var touching = d === 0 || (d === 1 && (lunging || m.attackCd <= 0));
+      // A beast that merely shares the tile now gets a beat to be punished
+      // instead of dealing a free, unavoidable hit the instant it lands.
+      var touching = (d === 1 && (lunging || m.attackCd <= 0)) || (d === 0 && (lunging || m.attackCd <= 0));
       if (!touching) continue;
       var facing = true;
       if (d === 1) {
@@ -2485,11 +2901,11 @@
       }
       if (!facing && !lunging) continue;
       damage(1, m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
-      m.attackCd = 3000;
+      m.attackCd = 3400 + rf() * 900;
       m.moving = false;
       if (m.ax !== undefined) { m.cx = m.ax; m.cy = m.ay; m.fx = m.ax; m.fy = m.ay; }
       m.state = 'rest';
-      m.restT = 1400 + rf() * 500;
+      m.restT = 1500 + rf() * 600;
       m.hitFlash = 0.5;
       m.path = null;
       cameraShake(9);
@@ -2653,6 +3069,15 @@
         break;
       case 'hurt':
         addFeed('Komanda yoldaşı yaralandı', 'hurt');
+        break;
+      case 'shrine':
+        var sx = shrineAt(d.x, d.y);
+        if (sx && !sx.used) {
+          sx.used = true;
+          spawnBurst('gold', sx.cx, sx.cy, 12);
+          addFeed('Komanda yoldaşı ziyarətgahdan istifadə etdi', 'level');
+          updatePrompt();
+        }
         break;
       case 'shot':
       case 'melee':
@@ -3036,6 +3461,7 @@
     S.kills = 0;
     S.score = 0;
     S.totalTime = 0;
+    S.combo = 0; S.comboT = 0; S.dmgBonus = 0; S.blessings = 0;
     // The room code is the seed, so every client builds the same dungeon.
     S.seed = opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647);
     INV.weapons = [STARTER];
@@ -3066,6 +3492,9 @@
     maze = buildLevel(lv, seed);
     S.hasKey = false;
     S.time = 0;
+    // blessings last one floor only; the kill streak always resets
+    S.dmgBonus = 0;
+    S.combo = 0; S.comboT = 0;
     invuln = 1.1;
     if (!keepStats) { S.battery = 100; }
     S.battery = Math.max(S.battery, 55);
@@ -3618,13 +4047,17 @@
 
     var srcs = [
       'assets/tiles.png', 'assets/traps.png', 'assets/props.png', 'assets/items.png',
-      'assets/player.png', 'assets/monsters.png', 'assets/ui.png', 'assets/weapons.png'
+      'assets/player.png', 'assets/monsters.png', 'assets/ui.png', 'assets/weapons.png',
+      'assets/nature.png', 'assets/ground.png'
     ];
     Promise.all(srcs.map(loadImage)).then(function (r) {
       IMG.tiles = r[0]; IMG.traps = r[1]; IMG.props = r[2]; IMG.items = r[3];
       IMG.player = r[4]; IMG.monsters = r[5]; IMG.ui = r[6]; IMG.weapons = r[7];
+      IMG.nature = r[8]; IMG.ground = r[9];
       var missing = [];
-      Object.keys(IMG).forEach(function (k) { if (!IMG[k]) missing.push(k); });
+      ['tiles', 'traps', 'props', 'items', 'player', 'monsters', 'ui', 'weapons'].forEach(function (k) {
+        if (!IMG[k]) missing.push(k);
+      });
       if (missing.length) {
         elLoading.innerHTML = '<span style="color:#ff8a6a">Şəkil yüklənmədi: ' + missing.join(', ') + '</span>';
         return;

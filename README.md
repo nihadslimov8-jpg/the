@@ -102,7 +102,11 @@ styles.css          # UI, HUD, silah paneli, komanda, lent, lobbi, responsiv
 net.js              # Supabase Realtime qatı (otaq, presence, broadcast, snapshot)
 game.js             # izometrik render, işıq, labirint, silahlar, düşmən AI, audio
 assets/tiles.png    # döşəmə + divar + qapılar (128px hücrə)
-assets/weapons.png  # YENİ: silah, mərmi, atəş alovu, partlayış sprite-ları (9x4, 128px)
+assets/nature.png   # YENİ: ağac, qaya, kristal, totem, məbəd qalıqları (97 sprite, 8x13, 128px)
+assets/nature.json  # nature atlasının hücrə koordinatları
+assets/ground.png   # YENİ: meşə torpağı, mamır, çiçək, su — tam izometrik romblar (17, 6x3, 128px)
+assets/ground.json  # ground atlasının koordinatları
+assets/weapons.png  # silah, mərmi, atəş alovu, partlayış sprite-ları (9x4, 128px)
 assets/weapons.json # silah atlasının hücrə koordinatları
 assets/items.png    # açar, sandıq, batareya, iksir, kompas, sikkə
 assets/props.png    # dekor (barrel, brazyer, məşəl, sütun, ...)
@@ -136,6 +140,45 @@ hər şey Realtime `broadcast` + `presence` üzərində qurulub, yəni **statik 
   canavarları öldürmək indi daha rahatdır.
 - **Performans.** Hər kadrda yaradılan onlarla radial gradient keşlənmiş glow sprite-lərlə
   əvəz olundu (torch, sandıq, tələ, düşmən gözləri, işıq keçidləri), bu da FPS-i sabitləşdirir.
+
+## Son düzəlişlər (2026-12-12, üçüncü tur)
+
+### Oyunçunun şikayətləri üzrə düzəlişlər
+- **Sürət azaldıldı.** Bir addım 132 ms → **186 ms**. Hərəkət artıq qaçış deyil, ölçülü
+  addımdır; düşmənləri nişan almaq və fənəri çevirmək mümkün olur.
+- **Canavarları vurmaq problemi həll edildi (əsas xəta).** Əvvəl yaxın döyüş yalnız
+  *dəqiq grid hücrəsinə* baxırdı — canavar oyunçunun üstünə girdikdə (`d === 0`) ona
+  heç vaxt zərbə düşmürdü, oyunçu isə ölürdü. İndi:
+  - Zərbə **real məsafə ilə** (arm's length radius = silahın `reach` dəyəri) hesablanır,
+    üst-üstə düşən xücrə də daxil olmaqla.
+  - `MELEE_ARC` sayəsində yalnız **qarşındakı** canlılar vurulur (arxadan pulsuz zərbə yox).
+  - Zərbə dəyəndə canavar **`stagger`** vəziyyətinə düşür (~210 ms) — səni dişləməzdən
+    əvvəl bir zərbəlik pəncərə yaranır, iki sprite üst-üstə yığılmır.
+- **Düşmən balansı.** Canavar addımları yavaşladı (stalker 265→300 ms, prowler 300→340,
+  charger 320→355), hücum **cooldown-u 3000→3400–4300 ms**, hücumdan sonra istirahət
+  1400→1500–2100 ms. Üstünə gələn canavar birbaşa öldürmür, `strike` wind-up (420 ms) edir.
+- **Xəritənin kənarları artıq qara deyil.** Gecə ambienti `#2f3a4d` → `#4b5a70`, kənar
+  falloff `0.62` → `0.34` və radius 2× böyüdüldü, vinyet `0.78` → `0.42`. Fon qradiyenti də
+  işıqlandı. Bütün xəritə oxunur qalır.
+
+### Yeni assetlər (istifadəçinin verdiyi 4 vərəq)
+- `assets/nature.png` + `nature.json` — **97 sprite**: ağaclar (yaşıl/payız/quru), kötüklər,
+  mamırlı qayalar, cığır daşları, zanbaqlar, işıqlı göbələklər, kristallar, fənər dirəkləri,
+  totemlər, rune daşları, obelisklər, məbəd qalıqları, tağlar, sütunlar.
+- `assets/ground.png` + `ground.json` — **17 tam izometrik romb**: ot, mamır, yarpaq, torpaq,
+  çiçək xalçaları, daş döşəmə, zümrüd su, işıqlı mamır.
+- `game.js`-də `N` / `G` cədvəlləri və `buildTextures()` içində `TEX.ground` /
+  `TEX.groundDecor` bişirilməsi (multiply + lift ilə zindan palitrasına uyğunlaşdırılıb).
+
+### Daha maraqlı oyun (yeni mexanikalar)
+- **Meşə kənarı**: xəritənin ətrafında 4 hücrə enində canlı meşə zolağı — ot, mamır,
+  çiçəklər, ağaclar, qayalar, işıqlı göbələklər. Kənar hücrələr dumana qarışır, sərt kəsim yoxdur.
+- **Ziyarətgahlar (`E`)**: qızılla üç növ — *Sağlamlıq* (+2 can, 30 qızıl), *Enerji*
+  (+60% batareya, 25), *Qüdrət* (+1 zərər, mərhələ sonuna qədər, 45). Ko-opda ortaqdır.
+- **Nəhəng canlılar**: 2-ci mərhələdən bir *elite* — 2× can, geniş görmə, öz glow-u və
+  "NƏHƏNG" etiketi; öləndə 34 qızıl + qızıl tulu düşür.
+- **Seriya (combo)**: 5.2 saniyə içində ardıcıl öldürmələr; 3-də bildiriş, 6-da +1 zərər.
+- Qızıl tulu düşməsi (30%), elite-də həmişə.
 
 ## İdeyalar
 Oyunda nə etmək olar, oyunçunu necə saxlamaq olar: bax **IDEAS.md**.

@@ -1,0 +1,75 @@
+{
+"cell": 128,
+"cols": 6,
+"rows": 3,
+"spr": {
+"gGrass": {
+"c": 0,
+"r": 0
+},
+"gMoss": {
+"c": 1,
+"r": 0
+},
+"gLeaf": {
+"c": 2,
+"r": 0
+},
+"gLeafMoss": {
+"c": 3,
+"r": 0
+},
+"gDirt": {
+"c": 4,
+"r": 0
+},
+"flRed": {
+"c": 5,
+"r": 0
+},
+"flPurple": {
+"c": 0,
+"r": 1
+},
+"flYellow": {
+"c": 1,
+"r": 1
+},
+"pathStones": {
+"c": 2,
+"r": 1
+},
+"water": {
+"c": 3,
+"r": 1
+},
+"water2": {
+"c": 4,
+"r": 1
+},
+"glowMoss": {
+"c": 5,
+"r": 1
+},
+"glowMoss2": {
+"c": 0,
+"r": 2
+},
+"stone1": {
+"c": 1,
+"r": 2
+},
+"stone2": {
+"c": 2,
+"r": 2
+},
+"dirtTop": {
+"c": 3,
+"r": 2
+},
+"grassTop": {
+"c": 4,
+"r": 2
+}
+}
+}
