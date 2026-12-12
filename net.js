@@ -1,5 +1,5 @@
 /* ============================================================
-   EMBER LABYRINTH — multiplayer link (Supabase Realtime)
+   EMBER LABYRINTH - multiplayer link (Supabase Realtime)
    ------------------------------------------------------------
    Static-hosting friendly: talks the Phoenix/Realtime socket
    protocol directly, so there is no SDK to download and no
@@ -327,7 +327,7 @@
         var timer = setTimeout(function () {
           if (settled) return;
           settled = true;
-          reject(new Error(self.lastError || 'Vaxt bitdi — otağa qoşulmadı'));
+          reject(new Error(self.lastError || 'Vaxt bitdi, otağa qoşulmadı'));
         }, 12000);
 
         off = self.on('status', function (s) {

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="theme-color" content="#05070c" />
-<title>Ember Labyrinth — Zindan Labirinti (ko-op)</title>
+<title>Ember Labyrinth | Zindan Labirinti (ko-op)</title>
 <meta name="description" content="Fənərinlə qaranlıq zindanda silah tap, qara quşlardan qorun və dostlarınla eyni labirintdə çıxışa çat." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23090a10'/%3E%3Cpath d='M16 4c3 5 6 7 6 12a6 6 0 1 1-12 0c0-5 3-7 6-12z' fill='%23f0a33d'/%3E%3Cpath d='M16 12c1.4 2.4 3 3.4 3 6a3 3 0 1 1-6 0c0-2.6 1.6-3.6 3-6z' fill='%23ffe1a8'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="styles.css" />
@@ -46,7 +46,7 @@
 
 <!-- weapon hotbar -->
 <div id="weapon-bar" class="weapon-bar" aria-label="Silahlar"></div>
-<div id="ammo-readout" class="ammo-readout">—</div>
+<div id="ammo-readout" class="ammo-readout">-</div>
 
 <!-- party roster -->
 <div id="party" class="party hidden">
@@ -77,9 +77,11 @@
       <span class="title-main">EMBER</span>
       <span class="title-sub">LABYRINTH</span>
     </h1>
-    <p class="tagline">Batareya bitməzdən əvvəl açarı tap, silahını sandıqdan çıxar və çıxışa çat — tək və ya dostlarınla.</p>
+    <p class="tagline">Batareya bitməzdən əvvəl açarı tap, silahını sandıqdan çıxar və çıxışa çat. Tək və ya dostlarınla.</p>
 
-    <button class="btn-primary" id="btn-start">TƏK OYNA</button>
+    <div class="start-actions">
+      <button class="btn-primary" id="btn-start">TƏK OYNA</button>
+    </div>
 
     <!-- multiplayer -->
     <section class="lobby" aria-label="Multiplayer otaq">
@@ -108,7 +110,7 @@
         <button class="btn-secondary" id="btn-create" type="button">OTAĞI YARAT</button>
         <div class="code-box">
           <span class="code-label">Otaq kodu</span>
-          <b id="lobby-code">——————</b>
+          <b id="lobby-code">------</b>
           <button class="mini-btn" id="btn-copy-code" type="button" title="Kodu kopyala">Kopyala</button>
         </div>
         <button class="btn-link" id="btn-leave" type="button">Otaqdan çıx</button>
@@ -120,6 +122,11 @@
           <input id="lobby-code-input" type="text" maxlength="6" placeholder="A1B2C3" autocomplete="off" spellcheck="false" />
         </label>
         <button class="btn-secondary" id="btn-join" type="button">QOŞUL</button>
+      </div>
+
+      <div id="room-ready" class="room-ready hidden">
+        <button class="btn-primary" id="btn-play-room" type="button">OYNA</button>
+        <p class="room-ready-hint">Otaqdasan. Dostların kodu daxil edib qoşula bilər.</p>
       </div>
 
       <p id="lobby-status" class="lobby-status"></p>
@@ -136,14 +143,14 @@
     </div>
 
     <ul class="rules">
-      <li><b class="g">Qızıl açarı</b> sandıqdan tap — çıxış qapısı yalnız onunla açılır.</li>
-      <li><b class="w">Silah sandıqları</b> mavi işıq saçır: qazma, gürz, arbalet, revolver, tüfəng, fişəng atan. Sandıqdan çıxan silahla döyüş tamamilə dəyişir.</li>
+      <li><b class="g">Qızıl açarı</b> sandıqdan tap. Çıxış qapısı yalnız onunla açılır.</li>
+      <li><b class="w">Silah sandıqları</b> mavi işıq saçır: qazma, gürz, arbalet, revolver, tüfəng, fişəng atan.</li>
       <li><b class="r">Üç fərqli qara quş</b> var: izləyici, qoxu alan və hücumçu. Fənər onları qorxudur, silah isə öldürür.</li>
-      <li><b class="y">Batareya</b> və <b class="y">mərmi</b> yığ — batareya bitərsə qaranlıq qalır.</li>
+      <li><b class="y">Batareya</b> və <b class="y">mərmi</b> yığ. Batareya bitərsə qaranlıq qalır.</li>
       <li>Ko-opda açar, sandıq və düşmənlər hamı üçün ortaqdır. Yoldaşını tək qoyma.</li>
     </ul>
 
-    <p class="hint-line">Esc — fasilə &nbsp;·&nbsp; M — səs &nbsp;·&nbsp; R — mərhələni yenidən &nbsp;·&nbsp; 1-5 — silah seç</p>
+    <p class="hint-line">Esc: fasilə &nbsp;·&nbsp; M: səs &nbsp;·&nbsp; R: mərhələni yenidən &nbsp;·&nbsp; 1-5: silah seç</p>
   </div>
 </div>
 
@@ -176,7 +183,7 @@
       <div><span>Qızıl</span><b id="clear-coins">0</b></div>
     </div>
     <button class="btn-primary" id="btn-next">NÖVBƏTİ MƏRHƏLƏ</button>
-    <p class="hint-line small">Növbəti labirint artıq hazırdır — Space ilə də keçə bilərsən.</p>
+    <p class="hint-line small">Növbəti labirint artıq hazırdır. Space ilə də keçə bilərsən.</p>
   </div>
 </div>
 

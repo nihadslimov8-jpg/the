@@ -1,5 +1,5 @@
 /* ============================================================
-   EMBER LABYRINTH — isometric co-op dungeon crawler
+   EMBER LABYRINTH - isometric co-op dungeon crawler
    ------------------------------------------------------------
    Pure static canvas game + Supabase Realtime co-op (net.js).
    Every visual comes from the sprite atlases in /assets.
@@ -20,7 +20,7 @@
   var HW = 64;            // iso half-tile width
   var HH = 32;            // iso half-tile height
   var WALL_H = 74;        // wall extrusion height
-  var MOVE_MS = 195;
+  var MOVE_MS = 132;      // one tile per step: brisk but still readable
   var PLAYER_SCALE = 0.80;
 
   var DIRV = {
@@ -73,15 +73,15 @@
   // ---------------------------------------------------------- weapons
   // ammo kinds: none | bolt | bullet | shell | flare | molotov
   var WEAPONS = {
-    pickaxe: { name: 'Paslı qazma', kind: 'melee', dmg: 2, cd: 360, reach: 1.6, spr: 'pickaxe', ammo: null },
-    crowbar: { name: 'Ağır loma', kind: 'melee', dmg: 2, cd: 400, reach: 1.7, spr: 'crowbar', ammo: null },
-    mace: { name: 'Tikanlı gürz', kind: 'melee', dmg: 3, cd: 500, reach: 1.6, spr: 'mace', ammo: null },
-    machete: { name: 'Kəşfiyyatçı palası', kind: 'melee', dmg: 3, cd: 320, reach: 1.8, spr: 'machete', ammo: null },
-    crossbow: { name: 'Köhnə arbalet', kind: 'ranged', ammo: 'bolt', dmg: 4, cd: 480, speed: 620, spr: 'crossbow', proj: 'bolt', flash: 'boltRelease' },
-    revolver: { name: 'Vintaj revolver', kind: 'ranged', ammo: 'bullet', dmg: 5, cd: 380, speed: 1250, spr: 'revolver', proj: 'tracer', flash: 'flashPistol' },
-    shotgun: { name: 'İki lüləli tüfəng', kind: 'ranged', ammo: 'shell', dmg: 2, pellets: 5, spread: 0.34, cd: 820, speed: 980, spr: 'shotgun', proj: 'tracer', flash: 'shotgunBlast' },
-    flareLauncher: { name: 'Fişəng atan', kind: 'ranged', ammo: 'flare', dmg: 3, cd: 900, speed: 420, spr: 'flareLauncher', proj: 'flareShot', flash: 'flareBlast', splash: 1.7 },
-    flintlock: { name: 'Əl tüfəngi', kind: 'ranged', ammo: 'bullet', dmg: 7, cd: 720, speed: 1100, spr: 'flintlock', proj: 'tracer', flash: 'flashBig' }
+    pickaxe: { name: 'Paslı qazma', kind: 'melee', dmg: 3, cd: 290, reach: 1.6, spr: 'pickaxe', ammo: null },
+    crowbar: { name: 'Ağır loma', kind: 'melee', dmg: 3, cd: 330, reach: 1.7, spr: 'crowbar', ammo: null },
+    mace: { name: 'Tikanlı gürz', kind: 'melee', dmg: 4, cd: 420, reach: 1.6, spr: 'mace', ammo: null },
+    machete: { name: 'Kəşfiyyatçı palası', kind: 'melee', dmg: 4, cd: 250, reach: 1.8, spr: 'machete', ammo: null },
+    crossbow: { name: 'Köhnə arbalet', kind: 'ranged', ammo: 'bolt', dmg: 4, cd: 420, speed: 620, spr: 'crossbow', proj: 'bolt', flash: 'boltRelease' },
+    revolver: { name: 'Vintaj revolver', kind: 'ranged', ammo: 'bullet', dmg: 5, cd: 330, speed: 1250, spr: 'revolver', proj: 'tracer', flash: 'flashPistol' },
+    shotgun: { name: 'İki lüləli tüfəng', kind: 'ranged', ammo: 'shell', dmg: 2, pellets: 5, spread: 0.34, cd: 700, speed: 980, spr: 'shotgun', proj: 'tracer', flash: 'shotgunBlast' },
+    flareLauncher: { name: 'Fişəng atan', kind: 'ranged', ammo: 'flare', dmg: 3, cd: 800, speed: 420, spr: 'flareLauncher', proj: 'flareShot', flash: 'flareBlast', splash: 1.7 },
+    flintlock: { name: 'Əl tüfəngi', kind: 'ranged', ammo: 'bullet', dmg: 7, cd: 640, speed: 1100, spr: 'flintlock', proj: 'tracer', flash: 'flashBig' }
   };
   var AMMO_MAX = { bolt: 24, bullet: 36, shell: 18, flare: 6, molotov: 4 };
   var AMMO_NAME = { bolt: 'Ox', bullet: 'Güllə', shell: 'Patron', flare: 'Fişəng', molotov: 'Molotov' };
@@ -159,7 +159,14 @@
   // ---------------------------------------------------------- utils
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
-  function ease(t) { return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t; }
+  // quick push-off, long glide: a step reads as weight moving forward, not a slide
+  function ease(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    return 1 - Math.pow(1 - t, 2.4);
+  }
+  // tiny footfall bounce, zero at both ends of a step
+  function stepBob(p) { return Math.sin(p * Math.PI) * Math.sin(p * Math.PI * 2) * 0.5 + Math.sin(p * Math.PI) * 0.35; }
   function fmtTime(ms) {
     var s = Math.floor(ms / 1000), m = Math.floor(s / 60);
     s = s % 60;
@@ -734,6 +741,48 @@
     dg.fillStyle = rg;
     dg.fillRect(0, 0, 32, 32);
     TEX.dot = dot;
+
+    TEX.glow = {};
+    TEX.back = null;
+  }
+
+  // Gradients are expensive to build every frame. Each distinct glow colour is
+  // baked once into a small sprite and then simply scaled, which keeps the
+  // frame budget flat no matter how many torches and eyes are on screen.
+  function glowSprite(rgb) {
+    var c = TEX.glow[rgb];
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = c.height = 64;
+    var g = c.getContext('2d');
+    var rg = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(' + rgb + ',1)');
+    rg.addColorStop(0.42, 'rgba(' + rgb + ',0.40)');
+    rg.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, 64, 64);
+    TEX.glow[rgb] = c;
+    return c;
+  }
+
+  // Additive glow in world space.
+  function drawGlow(x, y, radius, rgb, alpha) {
+    var s = glowSprite(rgb);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    ctx.drawImage(s, x - radius, y - radius, radius * 2, radius * 2);
+    ctx.restore();
+  }
+
+  // Additive glow in screen space (used by the post-process passes).
+  function drawGlowScreen(x, y, radius, rgb, alpha) {
+    var s = glowSprite(rgb);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    ctx.drawImage(s, x - radius, y - radius, radius * 2, radius * 2);
+    ctx.restore();
   }
 
   // ---------------------------------------------------------- camera / view
@@ -914,18 +963,9 @@
     if (pr.burn) {
       var t = performance.now() * 0.001;
       var fl = 0.55 + Math.sin(t * 7 + pr.twinkle) * 0.18 + Math.sin(t * 13.7 + pr.twinkle) * 0.1;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
       var fy = y - s * 0.56;
-      var g = ctx.createRadialGradient(x, fy, 0, x, fy, 15 + fl * 7);
-      g.addColorStop(0, 'rgba(255,236,180,' + (0.8 * fl) + ')');
-      g.addColorStop(0.45, 'rgba(255,158,60,' + (0.4 * fl) + ')');
-      g.addColorStop(1, 'rgba(255,110,20,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, fy, 16 + fl * 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(x, fy + 3, 22 + fl * 10, '255,180,90', 0.50 * fl);
+      drawGlow(x, fy, 11 + fl * 5, '255,242,200', 0.80 * fl);
     }
   }
 
@@ -938,29 +978,11 @@
 
     if (!ch.open && ch.kind === 'key') {
       var pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.003);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var g = ctx.createRadialGradient(x, y - s * 0.26, 0, x, y - s * 0.26, s * 0.9);
-      g.addColorStop(0, 'rgba(255,206,110,' + (0.22 + pulse * 0.24) + ')');
-      g.addColorStop(1, 'rgba(255,150,40,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y - s * 0.2, s * 0.9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(x, y - s * 0.2, s * 0.9, '255,180,80', 0.22 + pulse * 0.24);
     } else if (!ch.open && ch.kind === 'weapon') {
       // weapon chests get a cool steel glimmer so players spot them
       var pw = 0.5 + 0.5 * Math.sin(performance.now() * 0.004 + ch.cx);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var gw = ctx.createRadialGradient(x, y - s * 0.24, 0, x, y - s * 0.24, s * 0.8);
-      gw.addColorStop(0, 'rgba(150,205,255,' + (0.14 + pw * 0.16) + ')');
-      gw.addColorStop(1, 'rgba(90,150,255,0)');
-      ctx.fillStyle = gw;
-      ctx.beginPath();
-      ctx.arc(x, y - s * 0.18, s * 0.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(x, y - s * 0.18, s * 0.8, '150,205,255', 0.14 + pw * 0.16);
     }
 
     ctx.drawImage(IMG.items, cell[0] * SRC, cell[1] * SRC, SRC, SRC,
@@ -968,16 +990,7 @@
 
     if (ch.open && ch.openT < 900) {
       var a = 1 - ch.openT / 900;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var g2 = ctx.createRadialGradient(x, y - s * 0.3, 0, x, y - s * 0.3, s * 0.95);
-      g2.addColorStop(0, 'rgba(255,228,150,' + (a * 0.55) + ')');
-      g2.addColorStop(1, 'rgba(255,170,60,0)');
-      ctx.fillStyle = g2;
-      ctx.beginPath();
-      ctx.arc(x, y - s * 0.3, s * 0.95, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(x, y - s * 0.3, s * 0.95, '255,228,150', a * 0.55);
     }
   }
 
@@ -1008,16 +1021,7 @@
       glowCol = '255,120,120';
     }
 
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var g = ctx.createRadialGradient(x, y, 0, x, y, size * 1.15);
-    g.addColorStop(0, 'rgba(' + glowCol + ',0.30)');
-    g.addColorStop(1, 'rgba(' + glowCol + ',0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(x, y, size * 1.15, size * 0.62, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    drawGlow(x, y, size * 1.15, glowCol, 0.30);
 
     if (it.type === 'ammo' && IMG.weapons) {
       var cellA = W[AMMO_ICON[it.ammo]] || W.shells;
@@ -1036,24 +1040,18 @@
     var armed = tr.cool > 0;
     ctx.save();
     ctx.globalAlpha = 0.95;
-    var base = tr.seen ? T.plate : T.plate;
-    ctx.drawImage(IMG.traps, (base % 8) * SRC, 0, SRC, SRC,
+    ctx.drawImage(IMG.traps, T.plate * SRC, 0, SRC, SRC,
       x - HW * 0.9, y - HH * 0.9, HW * 1.8, HH * 1.8);
     if (armed) {
       var a = clamp((tr.cool - 0.9) / 1.1, 0, 1);
       ctx.globalAlpha = 0.4 + Math.min(1, tr.cool) * 0.5;
       ctx.drawImage(IMG.traps, T.spikes * SRC, 0, SRC, SRC,
         x - HW * 0.9, y - HH * 1.55, HW * 1.8, HH * 1.95);
+      ctx.restore();
       // warning shimmer
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = 0.35 + Math.sin(performance.now() * 0.02) * 0.15;
-      var g = ctx.createRadialGradient(x, y - 6, 0, x, y - 6, HW * 0.9);
-      g.addColorStop(0, 'rgba(255,90,60,' + (0.5 * a) + ')');
-      g.addColorStop(1, 'rgba(255,40,20,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(x, y - 6, HW * 0.9, HH * 0.7, 0, 0, Math.PI * 2);
-      ctx.fill();
+      var shim = 0.35 + Math.sin(performance.now() * 0.02) * 0.15;
+      drawGlow(x, y - 6, HW * 0.9, '255,90,60', 0.5 * a * shim);
+      return;
     }
     ctx.restore();
   }
@@ -1069,16 +1067,7 @@
 
     var t = performance.now() * 0.001;
     var pulse = open ? 0.40 + Math.sin(t * 2.4) * 0.12 : 0.16;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var g = ctx.createRadialGradient(x, y + HH * 0.15, 0, x, y + HH * 0.15, HW * 1.5);
-    g.addColorStop(0, 'rgba(255,198,110,' + pulse + ')');
-    g.addColorStop(1, 'rgba(255,150,50,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(x, y + HH * 0.15, HW * 1.5, HH * 1.0, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    drawGlow(x, y + HH * 0.15, HW * 1.5, '255,198,110', pulse);
   }
 
   // ---------------------------------------------------------- actors
@@ -1086,32 +1075,25 @@
     var x = isoX(p.fx, p.fy), y = isoY(p.fx, p.fy);
     var sz = SRC * PLAYER_SCALE;
     var px = x - sz / 2, py = y - sz * 0.70;
+    // footfall bounce: the body lifts and settles with each step
+    var bob = p.walk ? stepBob(p.walk) * 3.2 : 0;
+    py -= bob;
     if (p.bump > 0) {
       var bv = DIRV[p.dir];
       px -= bv.x * p.bump * 0.7;
       py -= bv.y * p.bump * 0.7;
     }
-    drawShadow(x, y + HH * 0.02, SRC * 0.14, HH * 0.26, 0.42);
+    drawShadow(x, y + HH * 0.02, SRC * 0.14 * (1 - Math.abs(bob) * 0.03), HH * 0.26, 0.42);
 
     ctx.save();
     if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) ctx.globalAlpha = 0.45;
     var col = clamp(p.frame, 0, 5);
     var row = DIR_IDX[p.dir] || 0;
     if (isSelf) {
-      ctx.filter = 'none';
       ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
     } else {
       // remotes get a coloured halo ring so friends are instantly readable
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var g = ctx.createRadialGradient(x, y - sz * 0.4, 0, x, y - sz * 0.4, sz * 0.62);
-      g.addColorStop(0, hexA(p.color, 0.34));
-      g.addColorStop(1, hexA(p.color, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y - sz * 0.4, sz * 0.62, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(x, y - sz * 0.4, sz * 0.62, rgbOf(p.color), 0.34);
       ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
       // tint pass
       ctx.globalCompositeOperation = 'source-atop';
@@ -1122,16 +1104,7 @@
     ctx.restore();
 
     // headlamp rim light
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var rim = ctx.createRadialGradient(x, y - sz * 0.52, sz * 0.02, x, y - sz * 0.52, sz * 0.5);
-    rim.addColorStop(0, 'rgba(255,210,146,0.20)');
-    rim.addColorStop(1, 'rgba(255,170,80,0)');
-    ctx.fillStyle = rim;
-    ctx.beginPath();
-    ctx.arc(x, y - sz * 0.52, sz * 0.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    drawGlow(x, y - sz * 0.52, sz * 0.5, '255,210,146', 0.20);
 
     // floating name plate for allies
     if (!isSelf) {
@@ -1172,6 +1145,15 @@
     if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
     var n = parseInt(h, 16);
     return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  // '#67d5c1' -> '103,213,193' so a colour can key a cached glow sprite
+  function rgbOf(hex) {
+    var h = String(hex || '#f2c14e').replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (isNaN(n)) return '242,193,78';
+    return ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
   }
 
   function monsterRow(m) {
@@ -1234,18 +1216,8 @@
       ctx.restore();
       var ex = x + sway + sz * 0.03, ey = y - sz * 0.42;
       var blink = (Math.sin(t * 1.7 + w.seed * 5) > -0.93) ? 1 : 0.12;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
       var r = 9 * w.scale;
-      var g = ctx.createRadialGradient(ex, ey, 0, ex, ey, r);
-      g.addColorStop(0, 'rgba(255,120,50,' + (0.5 * blink) + ')');
-      g.addColorStop(0.35, 'rgba(255,60,20,' + (0.26 * blink) + ')');
-      g.addColorStop(1, 'rgba(255,40,10,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(ex, ey, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlow(ex, ey, r, '255,70,25', 0.5 * blink);
     }
   }
 
@@ -1276,14 +1248,8 @@
       ctx.drawImage(IMG.weapons, W.bolt[0] * SRC, W.bolt[1] * SRC, SRC, SRC, -34, -17, 68, 34);
     } else if (p.kind === 'flare') {
       ctx.globalCompositeOperation = 'lighter';
-      var g2 = ctx.createRadialGradient(0, 0, 0, 0, 0, 26);
-      g2.addColorStop(0, 'rgba(255,240,200,0.95)');
-      g2.addColorStop(0.4, 'rgba(255,140,50,0.6)');
-      g2.addColorStop(1, 'rgba(255,80,20,0)');
-      ctx.fillStyle = g2;
-      ctx.beginPath();
-      ctx.arc(0, 0, 26, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(glowSprite('255,150,60'), -26, -26, 52, 52);
+      ctx.drawImage(glowSprite('255,246,214'), -13, -13, 26, 26);
     } else if (p.kind === 'molotov') {
       ctx.rotate(ang);
       ctx.drawImage(IMG.weapons, W.molotov[0] * SRC, W.molotov[1] * SRC, SRC, SRC, -22, -22, 44, 44);
@@ -1337,6 +1303,14 @@
   }
 
   // ---------------------------------------------------------- lighting
+  // Light-canvas glow: same cached sprite, painted with additive blending.
+  function drawLightGlow(x, y, radius, rgb, alpha) {
+    var s = glowSprite(rgb);
+    lctx.globalAlpha = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    lctx.drawImage(s, x - radius, y - radius, radius * 2, radius * 2);
+    lctx.globalAlpha = 1;
+  }
+
   function drawLighting() {
     var vs = viewSize();
     var z = view.zoom;
@@ -1393,13 +1367,7 @@
       var gx = (isoX(maze.exit.x, maze.exit.y) - cam.x) * z + vs.w / 2;
       var gy = (isoY(maze.exit.x, maze.exit.y) - cam.y) * z + vs.h / 2;
       var gr = HW * (S.hasKey ? 2.6 : 1.4) * z * sc;
-      var gg = lctx.createRadialGradient(gx * sc, gy * sc, 0, gx * sc, gy * sc, gr);
-      gg.addColorStop(0, 'rgba(255,198,110,' + (S.hasKey ? 0.6 : 0.24) + ')');
-      gg.addColorStop(1, 'rgba(255,150,60,0)');
-      lctx.fillStyle = gg;
-      lctx.beginPath();
-      lctx.arc(gx * sc, gy * sc, gr, 0, Math.PI * 2);
-      lctx.fill();
+      drawLightGlow(gx * sc, gy * sc, gr, '255,175,90', S.hasKey ? 0.6 : 0.24);
     }
 
     // braziers / torches — these make the dark feel inhabited
@@ -1409,14 +1377,7 @@
       var bx = (isoX(pr.cx, pr.cy) - cam.x) * z + vs.w / 2;
       var by = (isoY(pr.cx, pr.cy) - cam.y) * z + vs.h / 2 - 26 * z;
       var br = HW * 2.0 * z * sc * (0.92 + Math.sin(t * 5.4 + pr.twinkle) * 0.09);
-      var bg = lctx.createRadialGradient(bx * sc, by * sc, 0, bx * sc, by * sc, br);
-      bg.addColorStop(0, 'rgba(255,182,96,0.46)');
-      bg.addColorStop(0.5, 'rgba(255,132,40,0.17)');
-      bg.addColorStop(1, 'rgba(255,110,20,0)');
-      lctx.fillStyle = bg;
-      lctx.beginPath();
-      lctx.arc(bx * sc, by * sc, br, 0, Math.PI * 2);
-      lctx.fill();
+      drawLightGlow(bx * sc, by * sc, br, '255,150,60', 0.46);
     }
 
     // muzzle flashes briefly light the hall
@@ -1425,13 +1386,7 @@
       if (!pf.spr) continue;
       var fa = clamp(pf.life / pf.maxLife, 0, 1);
       var fr = 90 * z * sc * (0.5 + fa);
-      var fg = lctx.createRadialGradient(pf.x * z * sc, pf.y * z * sc, 0, pf.x * z * sc, pf.y * z * sc, fr);
-      fg.addColorStop(0, 'rgba(255,226,170,' + (0.5 * fa) + ')');
-      fg.addColorStop(1, 'rgba(255,150,50,0)');
-      lctx.fillStyle = fg;
-      lctx.beginPath();
-      lctx.arc(pf.x * sc, pf.y * sc, fr, 0, Math.PI * 2);
-      lctx.fill();
+      drawLightGlow(pf.x * z * sc, pf.y * z * sc, fr, '255,200,130', 0.5 * fa);
     }
 
     // edge falloff, gentle so the room stays legible
@@ -1823,22 +1778,28 @@
     if (player.moving) {
       player.t += dt;
       var p = clamp(player.t / player.stepMs, 0, 1);
-      player.fx = lerp(player.ax, player.cx, ease(p));
-      player.fy = lerp(player.ay, player.cy, ease(p));
+      var e = ease(p);
+      player.fx = lerp(player.ax, player.cx, e);
+      player.fy = lerp(player.ay, player.cy, e);
+      player.walk = p;
       player.anim += dt;
-      player.frame = 1 + (Math.floor(player.anim / 100) % 3);
+      // 3 walk frames spread across the whole step so feet always move
+      player.frame = 1 + (Math.floor(p * 3) % 3);
       if (p >= 1) {
         player.moving = false;
         player.fx = player.cx; player.fy = player.cy;
         player.frame = 0;
+        player.walk = 0;
         onArrive();
       }
     } else {
       player.anim = 0;
       player.frame = 0;
+      player.walk = 0;
       if (held && keys[held] && S.mode === 'playing') {
         repeatT += dt;
-        if (repeatT > 22) { repeatT = 0; tryStep(held); }
+        // keep walking immediately after arrival so held keys never feel sticky
+        if (repeatT > 6) { repeatT = 0; tryStep(held); }
       }
     }
     if (!player.moving) {
@@ -1873,7 +1834,7 @@
     }
     if (maze.exit.x === player.cx && maze.exit.y === player.cy) {
       if (S.hasKey) levelClear();
-      else { flashPrompt('Qapı bağlıdır — açarı tap', 1700); sfx('locked'); }
+      else { flashPrompt('Qapı bağlıdır, açarı tap', 1700); sfx('locked'); }
     }
     markExplored(player.cx, player.cy, 4);
     updatePrompt();
@@ -1892,7 +1853,7 @@
       floatText('+5', isoX(it.cx, it.cy), isoY(it.cx, it.cy) - 20, '#ffd98a');
     } else if (it.type === 'potion') {
       if (S.hp < S.maxHp) { S.hp++; flashPrompt('Can bərpa olundu', 1200); }
-      else { S.coins += 10; flashPrompt('Can doludur — qızıl +10', 1200); }
+      else { S.coins += 10; flashPrompt('Can doludur, qızıl +10', 1200); }
       sfx('heal');
     } else if (it.type === 'ammo') {
       var k = it.ammo;
@@ -1933,7 +1894,7 @@
 
     if (c.kind === 'key') {
       S.hasKey = true;
-      flashPrompt('AÇAR TAPILDI — çıxış qapısı açıldı!', 2600);
+      flashPrompt('AÇAR TAPILDI! Çıxış qapısı açıldı.', 2600);
       sfx('key');
       cameraShake(5);
       spawnBurst('gold', c.cx, c.cy, 22);
@@ -1977,8 +1938,8 @@
       near = chestAt(player.cx + v.x, player.cy + v.y);
     }
     if (near) {
-      var label = near.kind === 'key' ? 'E — açar sandığını aç'
-        : (near.kind === 'weapon' ? 'E — silah sandığını aç' : 'E — sandığı aç');
+      var label = near.kind === 'key' ? 'E: açar sandığını aç'
+        : (near.kind === 'weapon' ? 'E: silah sandığını aç' : 'E: sandığı aç');
       elPrompt.textContent = label;
       elPrompt.classList.add('show');
     } else if (!elPrompt.dataset.temp) {
@@ -2003,10 +1964,10 @@
         if (w.ammo) {
           var add = w.ammo === 'bolt' ? 8 : w.ammo === 'bullet' ? 12 : 4;
           INV.ammo[w.ammo] = Math.min(AMMO_MAX[w.ammo], (INV.ammo[w.ammo] || 0) + add);
-          flashPrompt(w.name + ' artıq var — ' + AMMO_NAME[w.ammo] + ' +' + add, 1500);
+          flashPrompt(w.name + ' artıq var, ' + AMMO_NAME[w.ammo] + ' +' + add, 1500);
         } else {
           S.coins += 20;
-          flashPrompt(w.name + ' artıq var — qızıl +20', 1500);
+          flashPrompt(w.name + ' artıq var, qızıl +20', 1500);
         }
         updateHud();
         return;
@@ -2561,20 +2522,12 @@
 
   // The room code *is* the seed, so every client walks the same dungeon with
   // zero negotiation. Solo runs get a random seed.
-  function roomSeed() {
-    if (NET && NET.isOnline() && NET.roomCode) {
-      var s = 0;
-      var code = NET.roomCode;
-      for (var i = 0; i < code.length; i++) s = (Math.imul(s, 31) + code.charCodeAt(i)) >>> 0;
-      return s;
-    }
-    return Math.floor(Math.random() * 2147483647);
-  }
 
   // ---------------------------------------------------------- multiplayer glue
   var NET = window.EmberNet || null;
-  var netDirty = false, netPosT = 0, netSnapT = 0, netSlide = 0;
+  var netDirty = false, netPosT = 0, netSnapT = 0, netSlide = 0, netWorldT = 0;
   var lastBroadcast = { x: -1, y: -1, d: '', m: 0 };
+  var pendingWorld = null;   // a joiner keeps the host's level/seed until play starts
 
   function netEvent(payload) {
     if (!NET || !NET.isOnline()) return;
@@ -2616,7 +2569,7 @@
       cx: maze ? maze.start.x : 1, cy: maze ? maze.start.y : 1,
       fx: maze ? maze.start.x : 1, fy: maze ? maze.start.y : 1,
       ax: maze ? maze.start.x : 1, ay: maze ? maze.start.y : 1,
-      dir: 'down', frame: 0, anim: 0, moving: false, t: 0,
+      dir: 'down', frame: 0, anim: 0, moving: false, t: 0, walk: 0,
       stepMs: MOVE_MS, bump: 0, invuln: 0, lastAt: 0
     };
     addFeed(r.name + ' qoşuldu', 'join');
@@ -2720,11 +2673,26 @@
       case 'level':
         if (d.lv && d.lv !== S.level) {
           startLevel(d.lv, true);
-          addFeed('Mərhələ ' + d.lv + ' — komanda irəlilədi', 'level');
+          addFeed('Mərhələ ' + d.lv + ': komanda irəlilədi', 'level');
         }
         break;
       case 'req':
         if (NET.isHost()) broadcastSnapshot();
+        break;
+      case 'wreq':
+        // a newcomer wants to know which floor the team is on
+        if (NET.isHost() && S.mode === 'playing') {
+          NET.sendEv({ t: 'world', i: NET.selfId, lv: S.level, seed: S.seed, key: S.hasKey ? 1 : 0 });
+        }
+        break;
+      case 'world':
+        pendingWorld = { level: d.lv || 1, seed: d.seed, hasKey: !!d.key };
+        // if we are already walking a mismatched floor, follow the host now
+        if (S.mode === 'playing' && d.lv && d.lv !== S.level) {
+          startLevel(d.lv, true);
+          addFeed('Mərhələ ' + d.lv + ': komanda irəlilədi', 'level');
+        }
+        paintLobby();
         break;
       case 'down':
         addFeed('Komanda yoldaşı yıxıldı', 'hurt');
@@ -2770,11 +2738,13 @@
         r.fx = lerp(r.ax, r.cx, ease(p));
         r.fy = lerp(r.ay, r.cy, ease(p));
         r.anim += dt;
-        r.frame = 1 + (Math.floor(r.anim / 100) % 3);
-        if (p >= 1) { r.moving = false; r.fx = r.cx; r.fy = r.cy; r.frame = 0; }
+        r.walk = p;
+        r.frame = 1 + (Math.floor(p * 3) % 3);
+        if (p >= 1) { r.moving = false; r.fx = r.cx; r.fy = r.cy; r.frame = 0; r.walk = 0; }
       } else {
         r.anim = 0;
         r.frame = 0;
+        r.walk = 0;
       }
       // drop allies that went silent for a long time
       if (r.lastAt && performance.now() - r.lastAt > 20000) {
@@ -3066,13 +3036,15 @@
     S.kills = 0;
     S.score = 0;
     S.totalTime = 0;
-    S.seed = opts.seed != null ? opts.seed : roomSeed();
+    // The room code is the seed, so every client builds the same dungeon.
+    S.seed = opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647);
     INV.weapons = [STARTER];
     INV.idx = 0;
     INV.ammo = { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 };
     shootCd = 0; fireHeld = false;
     projectiles = []; particles = []; floats = [];
-    startLevel(1, false);
+    remotes = {};
+    startLevel(opts.level || 1, false);
     S.mode = 'playing';
     held = null; keys = {};
     if (elHud) elHud.classList.add('visible');
@@ -3082,8 +3054,10 @@
     updatePrompt();
     markExplored(player.cx, player.cy, 4);
     sfx('clear');
+    if (NET && NET.isOnline() && !NET.isHost()) NET.requestSnapshot();
     netPresence();
     netDirty = true;
+    pendingWorld = null;
   }
 
   function startLevel(lv, keepStats) {
@@ -3101,7 +3075,7 @@
       fx: maze.start.x, fy: maze.start.y,
       ax: maze.start.x, ay: maze.start.y,
       dir: 'down', moving: false, t: 0,
-      frame: 0, anim: 0, bump: 0, stepMs: MOVE_MS, invuln: 0
+      frame: 0, anim: 0, bump: 0, walk: 0, stepMs: MOVE_MS, invuln: 0
     };
     for (var i = 0; i < monsters.length; i++) seedPatrol(monsters[i]);
     if (elLevel) elLevel.textContent = String(S.level);
@@ -3254,12 +3228,16 @@
 
   // ---------------------------------------------------------- lobby wiring
   var LOBBY = {
-    name: '', color: '#f2c14e', code: '', mode: 'solo',
+    name: '', color: '#f2c14e', code: '', mode: 'create',
     busy: false, err: ''
   };
   var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
 
   function lobbyEl(id) { return document.getElementById(id); }
+
+  function inRoom() {
+    return !!(LOBBY.code && NET && NET.isOnline());
+  }
 
   function paintLobby() {
     var nameInput = lobbyEl('lobby-name');
@@ -3276,19 +3254,20 @@
         b.setAttribute('aria-label', 'Rəng ' + (i + 1));
         b.addEventListener('click', function () {
           LOBBY.color = col;
+          if (NET && NET.isOnline()) NET.updatePresence({ color: col });
           paintLobby();
         });
         sw.appendChild(b);
       });
     }
-    setText('lobby-code', LOBBY.code || '——————');
+    setText('lobby-code', LOBBY.code || '------');
     var stat = lobbyEl('lobby-status');
     if (stat) {
       if (LOBBY.err) { stat.textContent = LOBBY.err; stat.className = 'lobby-status err'; }
-      else if (LOBBY.busy) { stat.textContent = 'Qoşulur…'; stat.className = 'lobby-status busy'; }
-      else if (LOBBY.code && NET && NET.isOnline()) {
+      else if (LOBBY.busy) { stat.textContent = 'Qoşulur...'; stat.className = 'lobby-status busy'; }
+      else if (inRoom()) {
         var n = NET.peerCount() + 1;
-        stat.textContent = n > 1 ? (n + ' oyunçu otaqda') : 'Otaq hazırdır — kodu paylaş';
+        stat.textContent = n > 1 ? (n + ' oyunçu otaqda') : 'Otaq hazırdır, kodu paylaş';
         stat.className = 'lobby-status ok';
       } else {
         stat.textContent = '';
@@ -3298,7 +3277,7 @@
     var list = lobbyEl('lobby-players');
     if (list) {
       list.innerHTML = '';
-      if (LOBBY.code && NET && NET.isOnline()) {
+      if (inRoom()) {
         var me = document.createElement('div');
         me.className = 'lobby-player';
         me.innerHTML = '<i style="background:' + esc(LOBBY.color) + '"></i><b>' + esc(LOBBY.name) + '</b><span>sən</span>';
@@ -3313,8 +3292,27 @@
     }
     var joiner = lobbyEl('join-controls');
     var creator = lobbyEl('create-controls');
-    if (joiner) joiner.classList.toggle('active', LOBBY.mode === 'join');
-    if (creator) creator.classList.toggle('active', LOBBY.mode === 'create');
+    var ready = lobbyEl('room-ready');
+    var playBtn = lobbyEl('btn-play-room');
+    var startBtn = lobbyEl('btn-start');
+    var live = inRoom();
+
+    if (ready) ready.classList.toggle('hidden', !live);
+    if (playBtn) {
+      var peers = live ? NET.peerCount() : 0;
+      playBtn.textContent = peers > 0 ? ('OYNA (' + (peers + 1) + ' NƏFƏR)') : 'OYNA';
+    }
+    if (startBtn) {
+      startBtn.textContent = live ? 'TƏK OYNA (otaqdan çıx)' : 'TƏK OYNA';
+      startBtn.classList.toggle('btn-secondary', false);
+    }
+    // tabs and the two panes hide while a room is live: one clear action remains
+    var tabs = document.querySelector('.lobby-tabs');
+    if (tabs) tabs.classList.toggle('hidden', live);
+    if (joiner) joiner.classList.toggle('active', !live && LOBBY.mode === 'join');
+    if (creator) creator.classList.toggle('active', !live && LOBBY.mode === 'create');
+    if (creator) creator.classList.toggle('hidden', live);
+    if (joiner) joiner.classList.toggle('hidden', live);
   }
 
   function safeName(raw) {
@@ -3326,6 +3324,15 @@
     return { name: safeName(LOBBY.name), color: LOBBY.color, hp: 3, level: 1, weapon: STARTER };
   }
 
+  // Every client derives the dungeon from the room code, so a joiner only
+  // needs the code to walk the exact same maze.
+  function roomSeedFrom(code) {
+    if (!code) return Math.floor(Math.random() * 2147483647);
+    var s = 0;
+    for (var i = 0; i < code.length; i++) s = (Math.imul(s, 31) + code.charCodeAt(i)) >>> 0;
+    return s;
+  }
+
   function doCreateRoom() {
     if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
     LOBBY.busy = true; LOBBY.err = ''; paintLobby();
@@ -3333,9 +3340,8 @@
       LOBBY.busy = false;
       LOBBY.code = code;
       LOBBY.mode = 'create';
-      if (NET.session) NET.session.seed = hashSeed(Date.now() & 0xffffff, 7);
+      pendingWorld = null;
       paintLobby();
-      addFeed('Otaq yaradıldı: ' + code, 'join');
       updateParty();
     }).catch(function (e) {
       LOBBY.busy = false;
@@ -3349,16 +3355,17 @@
     var inp = lobbyEl('lobby-code-input');
     var code = inp ? inp.value : '';
     if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
+    if (!code || code.length !== 6) { LOBBY.err = 'Kod 6 simvol olmalıdır'; paintLobby(); return; }
     LOBBY.busy = true; LOBBY.err = ''; paintLobby();
     NET.joinRoom(code, lobbyProfile()).then(function (real) {
       LOBBY.busy = false;
       LOBBY.code = real;
       LOBBY.mode = 'join';
+      pendingWorld = null;
       paintLobby();
-      addFeed('Otağa qoşuldun: ' + real, 'join');
       updateParty();
-      // ask the host for the current world state
-      setTimeout(function () { NET.requestSnapshot(); }, 400);
+      // Ask the host which level it is on so we enter the same floor.
+      setTimeout(function () { if (NET) { NET.requestSnapshot(); broadcastWorldRequest(); } }, 350);
     }).catch(function (e) {
       LOBBY.busy = false;
       LOBBY.err = (e && e.message) || 'Otağa qoşulmadı';
@@ -3366,12 +3373,32 @@
     });
   }
 
+  // Ask whoever is authoritative for the live floor number.
+  function broadcastWorldRequest() {
+    if (!NET || !NET.isOnline() || NET.isHost()) return;
+    NET.sendEv({ t: 'wreq', i: NET.selfId });
+  }
+
   function doLeaveRoom() {
     if (NET) NET.leave();
     LOBBY.code = '';
     LOBBY.err = '';
+    pendingWorld = null;
+    remotes = {};
     paintLobby();
     updateParty();
+  }
+
+  function playRoomGame() {
+    if (!inRoom()) return;
+    var startLevelNo = pendingWorld && pendingWorld.level ? pendingWorld.level : 1;
+    startGame({ seed: roomSeedFrom(LOBBY.code), level: startLevelNo });
+  }
+
+  function playSolo() {
+    // True solo: never inherit a room, always a fresh random dungeon.
+    if (inRoom()) doLeaveRoom();
+    startGame({ seed: Math.floor(Math.random() * 2147483647), level: 1 });
   }
 
   function wireLobby() {
@@ -3379,7 +3406,7 @@
     if (nameInput) {
       nameInput.addEventListener('input', function () {
         LOBBY.name = nameInput.value;
-        if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name), color: LOBBY.color });
+        if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name) });
       });
     }
     var tabCreate = lobbyEl('tab-create');
@@ -3393,6 +3420,8 @@
     if (btnJoin) btnJoin.addEventListener('click', doJoinRoom);
     var btnLeave = lobbyEl('btn-leave');
     if (btnLeave) btnLeave.addEventListener('click', doLeaveRoom);
+    var btnPlay = lobbyEl('btn-play-room');
+    if (btnPlay) btnPlay.addEventListener('click', playRoomGame);
 
     var codeInput = lobbyEl('lobby-code-input');
     if (codeInput) {
@@ -3481,7 +3510,7 @@
       S.battery = Math.max(0, S.battery - dt * drain * 0.05);
       if (S.battery <= 0.05 && !S.battDead) {
         S.battDead = true;
-        flashPrompt('Batareya bitdi — qaranlıq!', 1800);
+        flashPrompt('Batareya bitdi. Qaranlıq!', 1800);
       }
       if (S.battery > 1) S.battDead = false;
 
@@ -3542,9 +3571,7 @@
 
   function bootWiring() {
     var b = function (id) { return document.getElementById(id); };
-    if (b('btn-start')) b('btn-start').addEventListener('click', function () {
-      startGame({ seed: LOBBY.code && NET.session ? NET.session.seed || Math.floor(Math.random() * 1e9) : Math.floor(Math.random() * 1e9) });
-    });
+    if (b('btn-start')) b('btn-start').addEventListener('click', playSolo);
     if (b('btn-pause')) b('btn-pause').addEventListener('click', function () {
       if (S.mode === 'playing') pauseGame();
       else if (S.mode === 'paused') resumeGame();

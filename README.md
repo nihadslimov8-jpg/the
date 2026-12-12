@@ -19,7 +19,7 @@ Statik hostinqin istənilən yerinə qoyun (Render / GitHub Pages / Netlify / Cl
 
 ### Multiplayer (Supabase Realtime)
 - **Otaq yaratma** → 6 simvolluq unikal kod (I/O/0/1 oxşar hərflər çıxarılıb ki, ucadan deyilə bilsin).
-- **Kodla qoşulma** → eyni kodla girən hər kəs **eyni labirintdə** oynayır (otaq kodu = seed).
+- **Kodla qoşulma** → eyni kodla girən hər kəs **eyni labirintdə** oynayır: xəritə birbaşa otaq kodundan yaradılır (otaq kodu = seed), ona görə host və qoşulanlar eyni xəritəni görür.
 - **Presence** → otaqdakı oyunçular canlı izlənilir: ad, rəng, can, mərhələ, silah.
 - **Mövqə sinxronu** → `broadcast` ilə ~95 ms throttle, hərəkət addım-addım interpolasiya olunur.
 - **Oyun hadisələri** sinxron: sandıq açma, açar tapma, əşya yığma, tələ, düşmən ölümü, zərbə, mərhələ keçidi.
@@ -119,6 +119,26 @@ hər şey Realtime `broadcast` + `presence` üzərində qurulub, yəni **statik 
 
 > **Qeyd**: Supabase-in `sb_publishable_...` açarı bu layihədə 401 qaytarır; onun əvəzinə
 > anon JWT açarı istifadə olunur. `service_role` açarı koda daxil edilmir.
+
+
+## Son düzəlişlər (2026-12-12, ikinci tur)
+- **Multiplayer xəritə fərqi düzəldildi.** Əvvəl otaq toxumu yalnız otaq yaradan tərəfdə
+  qurulurdu, ona görə qoşulan oyunçu başqa labirint görürdü. İndi xəritə otaq kodundan
+  deterministik yaradılır, yəni hər kəs eyni xəritədədir.
+- **Solo / ko-op axını ayrıldı.** Kodla qoşulanda və ya otaq yaradanda lobbidə böyük
+  **OYNA** düyməsi çıxır. **TƏK OYNA** basılanda oyun otaqdan tam çıxır və həmişə təzə
+  təsadüfi xəritə ilə başlayır (əvvəl səhvən multiplayer xəritəsini götürürdü).
+- **Host mərhələsi qoşulanlara ötürülür.** Qoşulan oyunçu host-un hazırkı mərhələsinə düşür.
+- **Sürət artırıldı.** Bir addım 195 ms-dən 132 ms-ə düşdü, hərəkət daha canlı və
+  realistik görünür (yumşaq təkan + ayaq addımı taqqıltısı), düymə basılı saxlananda
+  dayanma hissi yoxdur.
+- **Döyüş rahatlaşdırıldı.** Bütün silahların zərəri və atəş tezliyi yenidən tarazlandı,
+  canavarları öldürmək indi daha rahatdır.
+- **Performans.** Hər kadrda yaradılan onlarla radial gradient keşlənmiş glow sprite-lərlə
+  əvəz olundu (torch, sandıq, tələ, düşmən gözləri, işıq keçidləri), bu da FPS-i sabitləşdirir.
+
+## İdeyalar
+Oyunda nə etmək olar, oyunçunu necə saxlamaq olar: bax **IDEAS.md**.
 
 ## Deploy
 - **Platform**: istənilən statik host (Render Static Site / GitHub Pages / Netlify)
