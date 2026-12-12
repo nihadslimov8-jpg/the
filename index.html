@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#05060a" />
+<title>Ember Labyrinth — Labirintdə İşıq</title>
+<meta name="description" content="Təmələ qədər qaranlıq bir zindanda, əlinizdəki məşəllə böyük labirintdən çıxış yolunu tapın." />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<canvas id="game-canvas" aria-label="Labirint oyun sahəsi"></canvas>
+
+<!-- ======================= HUD ======================= -->
+<div id="hud" class="hud" aria-live="polite">
+  <div class="hud-left">
+    <div class="stat">
+      <span class="stat-label">Mərhələ</span>
+      <span class="stat-value" id="hud-level">1</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Zaman</span>
+      <span class="stat-value" id="hud-time">0:00</span>
+    </div>
+  </div>
+
+  <div class="hud-center">
+    <div class="hearts" id="hud-hearts"></div>
+    <div class="key-slot" id="hud-key">
+      <canvas id="key-canvas" width="34" height="34"></canvas>
+      <span class="key-label">Açar</span>
+    </div>
+  </div>
+
+  <div class="hud-right">
+    <button class="icon-btn" id="btn-sound" title="Səsi aç/bağla" aria-label="Səsi aç və ya bağla">♪</button>
+    <button class="icon-btn" id="btn-pause" title="Fasilə (Esc)" aria-label="Oyunu dayandır">❚❚</button>
+  </div>
+</div>
+
+<!-- Action prompt -->
+<div id="prompt" class="prompt hidden"></div>
+
+<!-- Compass hint (direction to exit when key collected) -->
+<div id="compass" class="compass hidden" aria-hidden="true">
+  <span class="compass-arrow" id="compass-arrow">➤</span>
+</div>
+
+<!-- ======================= START SCREEN ======================= -->
+<div id="screen-start" class="screen">
+  <div class="screen-inner">
+    <div class="torch-glow" aria-hidden="true"></div>
+    <h1 class="title">
+      <span class="title-main">EMBER</span>
+      <span class="title-sub">LABYRINTH</span>
+    </h1>
+    <p class="tagline">Məşəlin sönməzdən əvvəl çıxışı tap.</p>
+
+    <button class="btn-primary" id="btn-start">OYUNA BAŞLA</button>
+
+    <div class="controls-grid">
+      <div class="ctrl">
+        <kbd>W</kbd><kbd>↑</kbd>
+        <span>İrəli</span>
+      </div>
+      <div class="ctrl">
+        <kbd>S</kbd><kbd>↓</kbd>
+        <span>Geri</span>
+      </div>
+      <div class="ctrl">
+        <kbd>A</kbd><kbd>←</kbd>
+        <span>Sola</span>
+      </div>
+      <div class="ctrl">
+        <kbd>D</kbd><kbd>→</kbd>
+        <span>Sağa</span>
+      </div>
+    </div>
+
+    <ul class="rules">
+      <li><b>Qızıl açarı</b> tap — çıxış qapısı yalnız onunla açılır.</li>
+      <li>Qaranlıqda <b style="color:#ff5a4a">qırmızı gözlər</b> səni izləyir. Onlara yaxınlaşma.</li>
+      <li>Çıxışa çatdıqda labirint avtomatik dəyişir və daha da böyüyür.</li>
+    </ul>
+
+    <p class="hint-line">Esc — fasilə &nbsp;·&nbsp; M — səs &nbsp;·&nbsp; R — mərhələni yenidən başlat</p>
+  </div>
+</div>
+
+<!-- ======================= PAUSE ======================= -->
+<div id="screen-pause" class="screen screen-blur hidden">
+  <div class="screen-inner narrow">
+    <h2 class="panel-title">FASİLƏ</h2>
+    <div class="panel-stats">
+      <div><span>Mərhələ</span><b id="pause-level">1</b></div>
+      <div><span>Zaman</span><b id="pause-time">0:00</b></div>
+      <div><span>Can</span><b id="pause-hp">3</b></div>
+    </div>
+    <button class="btn-primary" id="btn-resume">DAVAM ET</button>
+    <button class="btn-ghost" id="btn-restart">Mərhələni yenidən başlat</button>
+    <button class="btn-ghost" id="btn-quit">Ana menyu</button>
+  </div>
+</div>
+
+<!-- ======================= LEVEL CLEAR ======================= -->
+<div id="screen-clear" class="screen screen-blur hidden">
+  <div class="screen-inner narrow">
+    <div class="flame-badge" aria-hidden="true"></div>
+    <h2 class="panel-title accent">ÇIXIŞ TAPILDI</h2>
+    <p class="panel-sub">Məşəl hələ də yanır.</p>
+    <div class="panel-stats">
+      <div><span>Mərhələ</span><b id="clear-level">1</b></div>
+      <div><span>Vaxt</span><b id="clear-time">0:00</b></div>
+      <div><span>Can</span><b id="clear-hp">3</b></div>
+    </div>
+    <button class="btn-primary" id="btn-next">NÖVBƏTİ MƏRHƏLƏ</button>
+    <p class="hint-line small">Növbəti labirint artıq hazırdır — fasiləsiz davam etmək üçün sürətli bas.</p>
+  </div>
+</div>
+
+<!-- ======================= GAME OVER ======================= -->
+<div id="screen-over" class="screen screen-blur hidden">
+  <div class="screen-inner narrow">
+    <h2 class="panel-title danger">MƏŞƏL SÖNDÜ</h2>
+    <p class="panel-sub">Qaranlıq səni uddu.</p>
+    <div class="panel-stats">
+      <div><span>Çatdığın mərhələ</span><b id="over-level">1</b></div>
+      <div><span>Ümumi vaxt</span><b id="over-time">0:00</b></div>
+    </div>
+    <button class="btn-primary" id="btn-retry">YENİDƏN CƏHD</button>
+    <button class="btn-ghost" id="btn-menu">Ana menyu</button>
+  </div>
+</div>
+
+<!-- Touch controls -->
+<div id="touch" class="touch hidden" aria-hidden="true">
+  <button class="tbtn" data-dir="up" aria-label="İrəli">▲</button>
+  <div class="touch-row">
+    <button class="tbtn" data-dir="left" aria-label="Sola">◀</button>
+    <button class="tbtn" data-dir="down" aria-label="Geri">▼</button>
+    <button class="tbtn" data-dir="right" aria-label="Sağa">▶</button>
+  </div>
+</div>
+
+<div id="loading" class="loading"><span>Məşəl yandırılır…</span></div>
+
+<script src="game.js"></script>
+</body>
+</html>

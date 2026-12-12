@@ -1,0 +1,62 @@
+{
+ "key": {
+  "col": 0,
+  "row": 0,
+  "cell": 96
+ },
+ "gem_red": {
+  "col": 1,
+  "row": 0,
+  "cell": 96
+ },
+ "gem_blue": {
+  "col": 2,
+  "row": 0,
+  "cell": 96
+ },
+ "potion": {
+  "col": 3,
+  "row": 0,
+  "cell": 96
+ },
+ "scroll": {
+  "col": 4,
+  "row": 0,
+  "cell": 96
+ },
+ "skull": {
+  "col": 5,
+  "row": 0,
+  "cell": 96
+ },
+ "bone": {
+  "col": 0,
+  "row": 1,
+  "cell": 96
+ },
+ "lantern": {
+  "col": 1,
+  "row": 1,
+  "cell": 96
+ },
+ "brazier": {
+  "col": 2,
+  "row": 1,
+  "cell": 96
+ },
+ "torch": {
+  "col": 3,
+  "row": 1,
+  "cell": 96
+ },
+ "gate_glow": {
+  "col": 4,
+  "row": 1,
+  "cell": 96
+ },
+ "portal_red": {
+  "col": 5,
+  "row": 1,
+  "cell": 96
+ }
+}
