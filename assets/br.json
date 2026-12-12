@@ -1,0 +1,42 @@
+{
+ "br_ground": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 8
+ },
+ "br_build": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 5
+ },
+ "br_walls": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 8
+ },
+ "br_nature": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 8
+ },
+ "br_loot": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 6
+ },
+ "br_weapons": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 6
+ },
+ "br_ui": {
+  "cell": 128,
+  "cols": 8,
+  "rows": 9
+ },
+ "br_heroes": {
+  "cell": 256,
+  "cols": 4,
+  "rows": 4
+ }
+}

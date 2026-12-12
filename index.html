@@ -4,9 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="theme-color" content="#0a0c11" />
-<title>Xarabalar — Labirint və Səhra Döyüşü</title>
-<meta name="description" content="Tərk edilmiş xarabalıqlarda silah tap, canavarlardan qorun və sağ qal. Tək, ko-op və ya açıq səhra döyüşü." />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2310141b'/%3E%3Cpath d='M6 24h20v3H6z' fill='%23c8a765'/%3E%3Cpath d='M10 24V12h3v12zM19 24V9h3v15z' fill='%23e8d5a5'/%3E%3Cpath d='M9 12h5v2H9zM18 9h5v2h-5z' fill='%23c8a765'/%3E%3C/svg%3E" />
+<title>SON ZONA — Battle Royale</title>
+<meta name="description" content="SON ZONA — 2D izometrik battle royale. Fırtına halqası daralır, son sağ qalan qazanır. Silah yığ, zireh tax, airdrop tut." />
+<link rel="icon" type="image/png" href="assets/favicon.png" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -30,7 +30,7 @@
   <div class="hud-center">
     <div class="vitals">
       <canvas id="hud-hearts" width="178" height="30" aria-label="Can zolağı"></canvas>
-      <div class="batt-wrap" aria-label="Batareya">
+      <div class="batt-wrap" aria-label="Zireh">
         <canvas id="hud-batt" width="52" height="30"></canvas>
       </div>
       <div class="key-slot" aria-label="Açar">
@@ -42,6 +42,7 @@
 
   <div class="hud-right">
     <div id="alive-pill" class="alive-pill hidden">Sağ qalan: <b>0</b></div>
+    <div id="zone-pill" class="zone-pill hidden"><i>◉</i><b id="zone-time">0:00</b><span id="zone-label">Fırtına</span></div>
     <button class="icon-btn" id="btn-sound" title="Səsi aç/bağla (M)" aria-label="Səsi aç və ya bağla">♪</button>
     <button class="icon-btn" id="btn-pause" title="Fasilə (Esc)" aria-label="Oyunu dayandır">❚❚</button>
   </div>
@@ -73,19 +74,59 @@
   <span class="compass-arrow" id="compass-arrow">➤</span>
 </div>
 
-<!-- ======================= START / LOBBY ======================= -->
-<div id="screen-start" class="screen">
-  <div class="screen-inner">
-    <div class="torch-glow" aria-hidden="true"></div>
-    <p class="eyebrow">Tərk edilmiş şəhər xarabalıqları</p>
-    <h1 class="title">
-      <span class="title-main">XARABALAR</span>
-    </h1>
-    <p class="tagline">Fənərin işığı ilə labirintin dərinliyinə en — ya da açıq səhrada son sağ qalan ol.</p>
+<!-- ======================= START ======================= -->
+<div id="screen-start" class="screen start-screen">
+  <div class="start-stage">
+    <div class="stage-sky" aria-hidden="true"></div>
+    <div class="stage-storm" aria-hidden="true"></div>
 
-    <div class="start-actions">
-      <button class="btn-primary" id="btn-start">TƏK OYNA</button>
-      <button class="btn-secondary" id="btn-solo-br">SƏHRA DÖYÜŞÜ (tək məşq)</button>
+    <div class="stage-top">
+      <img class="game-logo" src="assets/logo.png" alt="SON ZONA" width="720" height="480" />
+      <p class="logo-sub">Fırtına daralır · Son sağ qalan qazanır</p>
+    </div>
+
+    <div class="stage-hero">
+      <canvas id="hero-preview" width="440" height="440" aria-label="Oyunçu personajı"></canvas>
+      <div class="hero-tag" id="hero-name">MADƏNÇİ</div>
+    </div>
+
+    <div class="stage-actions">
+      <button class="btn-play" id="btn-start" type="button">
+        <span class="play-ico">▶</span>
+        <span class="play-txt"><b>OYNA</b><em>Battle Royale</em></span>
+      </button>
+
+      <div class="stage-row">
+        <button class="btn-mode" id="btn-solo-br" type="button">
+          <span class="m-ico">◈</span><b>TƏK MƏŞQ</b><em>Botlara qarşı</em>
+        </button>
+        <button class="btn-mode" id="btn-dungeon" type="button">
+          <span class="m-ico">✜</span><b>LABİRİNT</b><em>Ko-op</em>
+        </button>
+        <button class="btn-mode shop" id="btn-shop" type="button">
+          <span class="m-ico">▤</span><b>MAĞAZA</b><em id="shop-badge">0</em>
+        </button>
+      </div>
+
+      <div class="wallet" id="wallet">
+        <span class="w-coin" aria-hidden="true"></span>
+        <b id="wallet-gold">0</b>
+        <span class="w-cap">qızıl</span>
+      </div>
+    </div>
+
+    <div class="stage-controls">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> hərəkət</span>
+      <span><kbd>Space</kbd> vur / at</span>
+      <span><kbd>E</kbd> sandıq</span>
+      <span><kbd>Q</kbd> silah</span>
+      <span><kbd>Esc</kbd> fasilə</span>
+    </div>
+  </div>
+
+  <div class="screen-inner start-menu">
+    <div class="start-actions legacy-actions">
+      <button class="btn-secondary" id="btn-dungeon-2" type="button">LABİRİNT (ko-op)</button>
     </div>
 
     <section class="lobby" aria-label="Onlayn otaqlar">
@@ -162,23 +203,40 @@
       </div>
     </section>
 
-    <div class="controls-grid">
-      <div class="ctrl"><span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Hərəkət</span></div>
-      <div class="ctrl"><span class="keys"><kbd>Space</kbd></span><span>Vur / at</span></div>
-      <div class="ctrl"><span class="keys"><kbd>E</kbd></span><span>Sandıq aç</span></div>
-      <div class="ctrl"><span class="keys"><kbd>Q</kbd></span><span>Silah dəyiş</span></div>
-      <div class="ctrl"><span class="keys"><kbd>M</kbd></span><span>Səs</span></div>
-      <div class="ctrl"><span class="keys"><kbd>Esc</kbd></span><span>Fasilə</span></div>
-    </div>
-
     <ul class="rules">
-      <li>Labirintdə qızıl açarı sandıqdan tap, çıxış qapısı yalnız onunla açılır.</li>
-      <li>Açıq səhrada silah yığ, oyunçularla və gələn sürü ilə vuruş, son sağ qalan qazanır.</li>
-      <li>Canavarlar qaranlıqdan gəlir. Fənər onları qorxudur, silah isə öldürür.</li>
-      <li>Tələlər keçilməli yerlərdə qurulmur — həmişə yan yol var.</li>
+      <li><b>Fırtına halqası</b> daralır: kənarda qalsan canın azalır, sonunda ölürsən.</li>
+      <li>Sandıq, airdrop və zireh yığ — zireh gülləni udur.</li>
+      <li>Labirintdə qızıl açarı tap, çıxış qapısı yalnız onunla açılır.</li>
+      <li>Qazandığın qızıl mağazada skin, silah və perk açır.</li>
     </ul>
 
     <p class="hint-line">Esc: fasilə &nbsp;·&nbsp; M: səs &nbsp;·&nbsp; 1-5: silah seç</p>
+  </div>
+</div>
+
+<!-- ======================= SHOP ======================= -->
+<div id="screen-shop" class="screen screen-blur hidden">
+  <div class="screen-inner shop-panel">
+    <header class="shop-head">
+      <div>
+        <h2 class="panel-title accent">MAĞAZA</h2>
+        <p class="panel-sub">Qazandığın qızılı yeni görünüş və gücə çevir.</p>
+      </div>
+      <div class="wallet big">
+        <span class="w-coin" aria-hidden="true"></span>
+        <b id="shop-gold">0</b>
+      </div>
+    </header>
+
+    <div class="lobby-tabs shop-tabs" role="tablist">
+      <button class="ltab active" data-shop-tab="skins" type="button">Görünüş</button>
+      <button class="ltab" data-shop-tab="weapons" type="button">Silahlar</button>
+      <button class="ltab" data-shop-tab="perks" type="button">Perklər</button>
+    </div>
+
+    <div id="shop-grid" class="shop-grid"></div>
+    <p id="shop-msg" class="shop-msg"></p>
+    <button class="btn-ghost" id="btn-shop-close" type="button">BAĞLA</button>
   </div>
 </div>
 
@@ -187,10 +245,10 @@
   <div class="screen-inner narrow">
     <h2 class="panel-title">FASİLƏ</h2>
     <div class="panel-stats">
-      <div><span>Mərhələ</span><b id="pause-level">1</b></div>
+      <div><span id="pause-stat1-label">Mərhələ</span><b id="pause-level">1</b></div>
       <div><span>Zaman</span><b id="pause-time">0:00</b></div>
       <div><span>Can</span><b id="pause-hp">100</b></div>
-      <div><span>Batareya</span><b id="pause-batt">100%</b></div>
+      <div><span id="pause-stat4-label">Batareya</span><b id="pause-batt">100%</b></div>
     </div>
     <button class="btn-primary" id="btn-resume">DAVAM ET</button>
     <button class="btn-ghost" id="btn-restart">Bölməni yenidən başlat</button>
@@ -205,11 +263,12 @@
     <h2 class="panel-title accent" id="clear-title">ÇIXIŞ TAPILDI</h2>
     <p class="panel-sub" id="clear-sub">Fənər hələ də yanır. Daha dərinə en.</p>
     <div class="panel-stats">
-      <div><span>Mərhələ</span><b id="clear-level">1</b></div>
+      <div><span id="clear-stat1-label">Mərhələ</span><b id="clear-level">1</b></div>
       <div><span>Vaxt</span><b id="clear-time">0:00</b></div>
-      <div><span>Can</span><b id="clear-hp">100</b></div>
-      <div><span>Qızıl</span><b id="clear-coins">0</b></div>
+      <div><span id="clear-stat3-label">Can</span><b id="clear-hp">100</b></div>
+      <div><span id="clear-stat4-label">Qızıl</span><b id="clear-coins">0</b></div>
     </div>
+    <p class="reward-line hidden" id="clear-reward"></p>
     <button class="btn-primary" id="btn-next">NÖVBƏTİ BÖLMƏ</button>
     <button class="btn-ghost" id="btn-clear-menu">Ana menyu</button>
     <p class="hint-line small">Space ilə də keçə bilərsən.</p>
@@ -226,6 +285,7 @@
       <div><span>Vaxt</span><b id="over-time">0:00</b></div>
       <div><span id="over-stat3-label">Qızıl</span><b id="over-coins">0</b></div>
     </div>
+    <p class="reward-line hidden" id="over-reward"></p>
     <button class="btn-primary" id="btn-retry">YENİDƏN CƏHD</button>
     <button class="btn-ghost" id="btn-menu">Ana menyu</button>
   </div>

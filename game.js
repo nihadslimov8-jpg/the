@@ -153,8 +153,90 @@
     start: document.getElementById('screen-start'),
     pause: document.getElementById('screen-pause'),
     clear: document.getElementById('screen-clear'),
-    over: document.getElementById('screen-over')
+    over: document.getElementById('screen-over'),
+    shop: document.getElementById('screen-shop')
   };
+
+  // ---------------------------------------------------------- profile / shop
+  // Gold and unlocks survive a refresh; everything else is per-run.
+  var SAVE_KEY = 'sonzona.save.v1';
+  var SAVE = { gold: 0, owned: {}, skin: 'miner', weapon: 'pickaxe', perk: 'none', runs: 0, wins: 0, best: 0 };
+  var SKINS = {
+    miner: { name: 'Madənçi', row: 0, price: 0, desc: 'Fənərli kaska, köhnə karabin' },
+    hazmat: { name: 'Kimyagər', row: 1, price: 450, desc: 'Qaz maskası, zəhərə davamlı' },
+    hunter: { name: 'Ovçu', row: 2, price: 900, desc: 'Tünd geyim, səssiz addım' },
+    military: { name: 'Hərbçi', row: 3, price: 1600, desc: 'Zirehli dəbilqə, tam kamuflaj' }
+  };
+  var PERKS = {
+    none: { name: 'Yoxdur', price: 0, desc: 'Əlavə üstünlük yox' },
+    tough: { name: 'Davamlı', price: 600, desc: '+25 maksimum can' },
+    swift: { name: 'Çevik', price: 700, desc: '+12% hərəkət sürəti' },
+    looter: { name: 'Quldur', price: 800, desc: 'Sandıqlar 30% çox qızıl verir' },
+    medic: { name: 'Sanitar', price: 900, desc: 'Dərman 60% çox sağaldır' }
+  };
+  var SHOP_WEAPONS = {
+    crowbar: { price: 300 }, machete: { price: 400 }, crossbow: { price: 550 },
+    revolver: { price: 700 }, shotgun: { price: 950 }, flintlock: { price: 1200 },
+    flareLauncher: { price: 1400 }
+  };
+
+  function loadSave() {
+    try {
+      var raw = window.localStorage.getItem(SAVE_KEY);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== 'object') return;
+      if (typeof o.gold === 'number') SAVE.gold = Math.max(0, Math.floor(o.gold));
+      if (o.owned && typeof o.owned === 'object') SAVE.owned = o.owned;
+      if (o.skin && SKINS[o.skin]) SAVE.skin = o.skin;
+      if (o.weapon && WEAPONS[o.weapon]) SAVE.weapon = o.weapon;
+      if (o.perk && PERKS[o.perk]) SAVE.perk = o.perk;
+      if (typeof o.runs === 'number') SAVE.runs = o.runs;
+      if (typeof o.wins === 'number') SAVE.wins = o.wins;
+      if (typeof o.best === 'number') SAVE.best = o.best;
+    } catch (e) { /* a corrupt save must never block the game */ }
+  }
+  function saveSave() {
+    try { window.localStorage.setItem(SAVE_KEY, JSON.stringify(SAVE)); } catch (e) { }
+  }
+  function owns(id) { return SAVE.owned[id] === true; }
+  function giveOwned(id) { SAVE.owned[id] = true; saveSave(); }
+
+  function addGold(n) {
+    n = Math.round(n);
+    if (!n) return 0;
+    SAVE.gold = Math.max(0, SAVE.gold + n);
+    saveSave();
+    paintWallet();
+    return n;
+  }
+  function paintWallet() {
+    var g = document.getElementById('wallet-gold');
+    if (g) g.textContent = String(SAVE.gold);
+    var sg = document.getElementById('shop-gold');
+    if (sg) sg.textContent = String(SAVE.gold);
+    var badge = document.getElementById('shop-badge');
+    if (badge) badge.textContent = String(SAVE.gold);
+    var hn = document.getElementById('hero-name');
+    if (hn && SKINS[SAVE.skin]) hn.textContent = SKINS[SAVE.skin].name.toUpperCase();
+  }
+
+  // ---------------------------------------------------------- storm ring
+  // The ring is the whole point of a battle royale: it always closes on a
+  // smaller circle, and standing in the purple takes your health away until
+  // there is nothing left. Ring units are grid cells.
+  var ZONE = {
+    active: false, cx: 0, cy: 0, r: 0, r0: 0, r1: 0,
+    t0: 0, t1: 0, phase: 0, dps: 0, dpsNow: 0, tick: 0, holdMs: 0, lastLabel: ''
+  };
+  var ZONE_PHASES = [
+    { hold: 22000, shrink: 26000, frac: 0.74, dps: 1.4 },
+    { hold: 17000, shrink: 22000, frac: 0.56, dps: 2.6 },
+    { hold: 14000, shrink: 19000, frac: 0.40, dps: 4.2 },
+    { hold: 11000, shrink: 16000, frac: 0.26, dps: 6.5 },
+    { hold: 9000, shrink: 14000, frac: 0.14, dps: 9.0 },
+    { hold: 8000, shrink: 12000, frac: 0.05, dps: 13.0 }
+  ];
 
   var heartsCtx = elHearts.getContext('2d');
   var battCtx = elBatt.getContext('2d');
@@ -164,7 +246,9 @@
   // ---------------------------------------------------------- images
   var IMG = {
     tiles: null, traps: null, props: null, items: null, player: null,
-    monsters: null, ui: null, weapons: null, nature: null, ground: null
+    monsters: null, ui: null, weapons: null, nature: null, ground: null,
+    brGround: null, brBuild: null, brWalls: null, brNature: null,
+    brLoot: null, brWeapons: null, brUi: null, brHeroes: null, brGuns: null
   };
   var TEX = { floor: [], brick: [], cap: [], dot: null, ground: [], wild: [] };
 
@@ -1340,6 +1424,24 @@
   function drawProp(pr) {
     var x = isoX(pr.cx, pr.cy), y = isoY(pr.cx, pr.cy);
     var s = CELL_PROP;
+    if (pr.br || pr.brNat) {
+      var bimg = pr.br ? IMG.brBuild : IMG.brNature;
+      var bcell = pr.br || pr.brNat;
+      if (!bimg) return;
+      var bs = CELL_PROP * (pr.brScale || 1.3);
+      if (pr.flat) {
+        ctx.save();
+        ctx.globalAlpha = 0.95;
+        ctx.drawImage(bimg, bcell[0] * 128, bcell[1] * 128, 128, 128,
+          x - bs * 0.5, y - bs * 0.34, bs, bs * 0.72);
+        ctx.restore();
+        return;
+      }
+      drawShadow(x, y + HH * 0.08, bs * 0.26, HH * 0.26, 0.28);
+      ctx.drawImage(bimg, bcell[0] * 128, bcell[1] * 128, 128, 128,
+        x - bs * 0.46, y - bs * 0.76, bs * 0.92, bs * 0.92);
+      return;
+    }
     if (pr.sprNature) {
       if (!IMG.nature) return;
       var ns = CELL_PROP * (pr.flat ? 0.86 : 0.98);
@@ -2043,6 +2145,7 @@
       miniCtx.arc(ox + pr.cx * cs + cs / 2, oy + pr.cy * cs + cs / 2, cs * 0.62, 0, Math.PI * 2);
       miniCtx.fill();
     }
+    drawZoneMinimap(ox, oy, cs);
     // self
     miniCtx.fillStyle = '#ffe9b0';
     miniCtx.beginPath();
@@ -2158,6 +2261,9 @@
       var rp = remotes[rid];
       drawables.push({ d: rp.fx + rp.fy + 0.055, k: 6, o: rp });
     }
+    for (var bi = 0; bi < BOTS.length; bi++) {
+      if (BOTS[bi].alive) drawables.push({ d: BOTS[bi].fx + BOTS[bi].fy + 0.057, k: 9, o: BOTS[bi] });
+    }
     drawables.push({ d: player.fx + player.fy + 0.06, k: 5 });
 
     drawables.sort(function (a, b) { return a.d - b.d || a.k - b.k; });
@@ -2172,6 +2278,7 @@
       else if (it.k === 6) drawPlayerSprite(it.o, false);
       else if (it.k === 7) drawWildProp(it.o);
       else if (it.k === 8) drawShrine(it.o);
+      else if (it.k === 9) drawBot(it.o);
       else { player.invuln = invuln; drawPlayerSprite(player, true); }
     }
 
@@ -2181,6 +2288,7 @@
     for (var pj = 0; pj < projectiles.length; pj++) drawProjectile(projectiles[pj]);
     drawParticles();
     drawWatchers();
+    drawZone();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (!DEBUG_LIGHT) {
@@ -3767,6 +3875,9 @@
 
     maze = buildArena(S.seed);
     populateArena();
+    BOTS = []; AIDROPS = [];
+    populatePois();
+    initZone();
 
     var slot = arenaSlot();
     var sp = arenaSpawnFor(slot);
@@ -3906,6 +4017,7 @@
     setText('clear-coins', S.kills + ' öldürmə');
     var btn = document.getElementById('btn-next');
     if (btn) btn.textContent = 'ANA MENYU';
+    if (BR.solo) brFinish(true);
     showScreen('clear');
     if (elHud) elHud.classList.remove('visible');
     if (elPrompt) elPrompt.classList.remove('show');
@@ -3926,6 +4038,7 @@
     setText('over-time', fmtTime(S.time));
     setText('over-stat3-label', 'Öldürmə');
     setText('over-coins', S.kills);
+    if (BR.solo) brFinish(false, msg);
     showScreen('over');
     if (elHud) elHud.classList.remove('visible');
     if (elPrompt) elPrompt.classList.remove('show');
@@ -4895,6 +5008,9 @@
       else updateClientMonsterAnim(dt);
       checkMonsters();
       updateArena(dt);
+      updateZone(dt);
+      updateBots(dt);
+      updateAirdrops(dt);
       updateProjectiles(dt);
       updateRemotes(dt);
       updateMonsterNetwork(dt);
@@ -4931,6 +5047,725 @@
     requestAnimationFrame(frame);
   }
 
+  // ============================================================
+  //  SON ZONA — storm ring, bots, airdrops, POIs, shop, hero stage
+  // ============================================================
+
+  // ---- new-atlas cell maps (verified against labelled grids)
+  var BRB = {
+    tower: [0, 0], towerCamo: [1, 0], tentGreen: [2, 0], tentSmall: [3, 0],
+    campfire: [4, 0], cauldronFire: [5, 0], tentCamo: [6, 0], logsCrates: [7, 0],
+    sandbags: [0, 1], fire: [1, 1], tentBrown: [2, 1], cookpot: [3, 1], campSmall: [4, 1],
+    colosseum: [0, 2], colosseumSide: [1, 2], ruinArches: [2, 2], ruinColonnade: [3, 2],
+    stakes: [0, 3], fence: [1, 3], sandbagWall: [2, 3], barbed: [3, 3],
+    stakeWall: [0, 4], watchSmall: [1, 4], fenceRow: [2, 4], barbedLong: [3, 4],
+    hut: [0, 5], towerHut: [1, 5], canopyTower: [2, 5], canopySand: [3, 5],
+    shack: [0, 6], crates: [1, 6], stoneHut: [2, 6], sandbagRing: [3, 6],
+    keepA: [4, 6], keepB: [5, 6]
+  };
+  var BRN = {
+    oak: [0, 0], oak2: [1, 0], pine: [2, 0], deadTree: [3, 0], deadTree2: [4, 0],
+    stump: [6, 0], log: [3, 1], bush: [3, 3], fern: [4, 4], rock: [0, 4], rock2: [1, 4],
+    outcrop: [2, 5], stones: [3, 5]
+  };
+  var BRL = {
+    airdrop: [0, 0], airdropCrate: [0, 1], chestWood: [0, 2], chestGold: [2, 2],
+    chestMilitary: [4, 2], medkit: [0, 3], armor: [2, 7], ammoBox: [0, 6]
+  };
+  var BRU = {
+    ring: [0, 0], panel: [3, 0], radar: [6, 0], shield: [7, 2], skull: [0, 3],
+    slot: [4, 4], ammo: [6, 4], backpack: [7, 4], hpBar: [0, 5],
+    parachute: [0, 6], crown: [2, 7], star: [7, 7]
+  };
+
+  var BOTS = [];
+  var AIDROPS = [];
+  var BR = { solo: false, bots: 0, killsBots: 0, placement: 0, nextDrop: 0, reward: 0, damageDealt: 0 };
+
+  // ---------------------------------------------------------- storm ring
+  function initZone() {
+    if (!maze || !maze.arena) return;
+    ZONE.active = true;
+    ZONE.over = false;
+    ZONE.cx = (maze.cols - 1) / 2;
+    ZONE.cy = (maze.rows - 1) / 2;
+    ZONE.base = Math.hypot(maze.cols, maze.rows) * 0.44;
+    ZONE.r = ZONE.base;
+    ZONE.phase = 0;
+    ZONE.state = 'hold';
+    ZONE.shrinkFrom = ZONE.base;
+    ZONE.shrinkTo = ZONE.base;
+    ZONE.t0 = ZONE.t1 = performance.now();
+    ZONE.dpsNow = ZONE_PHASES[0].dps * 0.55;
+    ZONE.moveAt = performance.now() + ZONE_PHASES[0].hold;
+    ZONE.tick = 0;
+    ZONE.inside = true;
+    ZONE.lastLabel = '';
+  }
+
+  function zoneDamage(amount) {
+    if (S.hp <= 0) return;
+    S.hp = Math.max(0, S.hp - amount);
+    flash = Math.max(flash, 0.30);
+    cameraShake(5);
+    updateHud();
+    netEvent({ t: 'hurt', hp: S.hp });
+    netPresence();
+    if (player) floatText('-' + Math.round(amount), isoX(player.cx, player.cy), isoY(player.cx, player.cy) - 50, '#c79bff');
+    if (S.hp <= 0) {
+      if (S.arena) arenaEliminate('Fırtına halqası səni uddu.');
+      else gameOver();
+    } else {
+      flashPrompt('Fırtınadasan! Halqaya qayıt', 1200);
+    }
+  }
+
+  function updateZone(dt) {
+    if (!S.arena || !ZONE.active || ARENA.over) return;
+    var now = performance.now();
+    var ph = ZONE_PHASES[ZONE.phase] || ZONE_PHASES[ZONE_PHASES.length - 1];
+
+    if (ZONE.state === 'hold') {
+      ZONE.dpsNow = ph.dps * 0.55;
+      if (now >= ZONE.moveAt) {
+        ZONE.state = 'shrink';
+        ZONE.shrinkFrom = ZONE.r;
+        ZONE.shrinkTo = ZONE.base * ph.frac;
+        ZONE.t0 = now;
+        ZONE.t1 = now + ph.shrink;
+        showBanner('HALQA DARALIR — içəri qaç', 2400, true);
+        sfx('growl');
+        addFeed('Fırtına halqası daralmağa başladı', 'hurt');
+      }
+    } else if (ZONE.state === 'shrink') {
+      var k = clamp((now - ZONE.t0) / Math.max(1, ZONE.t1 - ZONE.t0), 0, 1);
+      ZONE.r = lerp(ZONE.shrinkFrom, ZONE.shrinkTo, ease(k));
+      ZONE.dpsNow = ph.dps;
+      if (k >= 1) {
+        ZONE.r = ZONE.shrinkTo;
+        ZONE.state = 'hold';
+        if (ZONE.phase < ZONE_PHASES.length - 1) ZONE.phase++;
+        ZONE.moveAt = now + (ZONE_PHASES[ZONE.phase] || ph).hold;
+        sfx('trap');
+      }
+    }
+
+    if (!player) return;
+    var d = Math.hypot(player.cx - ZONE.cx, player.cy - ZONE.cy);
+    ZONE.inside = d <= ZONE.r;
+    if (!ZONE.inside) {
+      ZONE.tick += dt;
+      if (ZONE.tick >= 650) { ZONE.tick = 0; zoneDamage(ZONE.dpsNow); }
+    } else {
+      ZONE.tick = Math.min(ZONE.tick + dt, 650);
+    }
+    paintZoneHud(now);
+  }
+
+  function paintZoneHud(now) {
+    var pill = document.getElementById('zone-pill');
+    var tEl = document.getElementById('zone-time');
+    var lEl = document.getElementById('zone-label');
+    if (!pill) return;
+    if (!S.arena || !ZONE.active) {
+      if (!pill.classList.contains('hidden')) pill.classList.add('hidden');
+      return;
+    }
+    if (pill.classList.contains('hidden')) pill.classList.remove('hidden');
+    var left = Math.max(0, (ZONE.state === 'hold' ? ZONE.moveAt : ZONE.t1) - now);
+    var txt = fmtTime(left / 1000);
+    if (tEl && tEl.textContent !== txt) tEl.textContent = txt;
+    var label = ZONE.state === 'hold' ? 'Daralır' : 'Daralır!';
+    if (ZONE.inside) label = ZONE.state === 'hold' ? 'Təhlükəsiz' : 'Daralır';
+    if (lEl && lEl.textContent !== label) lEl.textContent = label;
+    pill.classList.toggle('danger', !ZONE.inside || ZONE.state === 'shrink');
+  }
+
+  // the purple wall, painted in world space over everything else
+  function drawZone() {
+    if (!S.arena || !ZONE.active || !player) return;
+    var cx = isoX(ZONE.cx, ZONE.cy), cy = isoY(ZONE.cx, ZONE.cy);
+    var rx = ZONE.r * HW * Math.SQRT2, ry = ZONE.r * HH * Math.SQRT2;
+    var t = performance.now() * 0.001;
+    var pulse = 0.5 + 0.5 * Math.sin(t * 1.6);
+
+    ctx.save();
+    // purple storm outside the ring: even-odd fill keeps the inside clear
+    ctx.beginPath();
+    ctx.rect(cx - 6000, cy - 6000, 12000, 12000);
+    ctx.moveTo(cx + rx, cy);
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2, true);
+    ctx.fillStyle = 'rgba(74,32,128,' + (0.34 + pulse * 0.06) + ')';
+    ctx.fill('evenodd');
+
+    // inner haze right at the edge so the danger line reads clearly
+    var g = ctx.createRadialGradient(cx, cy, Math.max(1, rx * 0.86), cx, cy, Math.max(2, rx * 1.02));
+    g.addColorStop(0, 'rgba(150,90,255,0)');
+    g.addColorStop(0.55, 'rgba(160,100,255,' + (0.16 + pulse * 0.08) + ')');
+    g.addColorStop(1, 'rgba(90,40,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 1.02, ry * 1.02, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(196,148,255,' + (0.72 + pulse * 0.2) + ')';
+    ctx.lineWidth = 3.5;
+    ctx.shadowColor = 'rgba(160,100,255,0.9)';
+    ctx.shadowBlur = 18;
+    ctx.stroke();
+    ctx.restore();
+
+    // next ring preview while holding, so players can plan the rotation
+    if (ZONE.state === 'hold') {
+      var ph = ZONE_PHASES[ZONE.phase] || ZONE_PHASES[0];
+      var nr = ZONE.base * ph.frac;
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, nr * HW * Math.SQRT2, nr * HH * Math.SQRT2, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([10, 9]);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawZoneMinimap(ox, oy, cs) {
+    if (!S.arena || !ZONE.active) return;
+    miniCtx.save();
+    miniCtx.beginPath();
+    miniCtx.rect(ox, oy, cs * maze.cols, cs * maze.rows);
+    miniCtx.arc(ox + ZONE.cx * cs + cs / 2, oy + ZONE.cy * cs + cs / 2, ZONE.r * cs, 0, Math.PI * 2, true);
+    miniCtx.fillStyle = 'rgba(88,40,150,0.42)';
+    miniCtx.fill('evenodd');
+    miniCtx.restore();
+    miniCtx.beginPath();
+    miniCtx.arc(ox + ZONE.cx * cs + cs / 2, oy + ZONE.cy * cs + cs / 2, ZONE.r * cs, 0, Math.PI * 2);
+    miniCtx.strokeStyle = 'rgba(198,150,255,0.95)';
+    miniCtx.lineWidth = 1.6;
+    miniCtx.stroke();
+  }
+
+  // ---------------------------------------------------------- bots
+  var BOT_NAMES = ['Qurd', 'Kölgə', 'Tufan', 'Cekal', 'Vahşi', 'Sırtlan', 'Qartal',
+    'Bozqurd', 'Şahin', 'Qara', 'Dəmir', 'Tikan', 'Qaya', 'Çöl', 'Kəşfiyyat'];
+
+  function spawnBots(n) {
+    BOTS = [];
+    if (!maze || !maze.spawns) return;
+    for (var i = 0; i < n; i++) {
+      var sp = maze.spawns[(i + 3) % maze.spawns.length];
+      var cx = clamp(sp.x + (rnd(7) - 3), 2, maze.cols - 3);
+      var cy = clamp(sp.y + (rnd(7) - 3), 2, maze.rows - 3);
+      if (!walkable(maze, cx, cy)) { cx = sp.x; cy = sp.y; }
+      BOTS.push({
+        cx: cx, cy: cy, fx: cx, fy: cy, hp: 100, alive: true, t: rf() * 6,
+        name: BOT_NAMES[i % BOT_NAMES.length] + ' ' + (1 + rnd(89)),
+        shootT: 0, skin: rnd(4), moving: false, target: null, retarget: 0,
+        kills: 0, dir: 'down'
+      });
+    }
+    BR.bots = BOTS.length;
+    BR.killsBots = 0;
+  }
+
+  function botsAlive() {
+    var n = 0;
+    for (var i = 0; i < BOTS.length; i++) if (BOTS[i].alive) n++;
+    return n;
+  }
+
+  function killBot(b, why) {
+    if (!b.alive) return;
+    b.alive = false;
+    b.hp = 0;
+    var x = isoX(b.cx, b.cy), y = isoY(b.cx, b.cy);
+    spawnBurst('dust', b.cx, b.cy, 10);
+    floatText(why === 'storm' ? 'fırtına' : 'öldü', x, y - 30, why === 'storm' ? '#c79bff' : '#ff9a86');
+    if (why === 'player') {
+      BR.killsBots++;
+      S.kills++;
+      S.coins += 25;
+      addFeed('<b>' + esc((NET && NET.name) || 'Sən') + '</b> → ' + esc(b.name), 'kill');
+      sfx('kill');
+    } else {
+      addFeed(esc(b.name) + ' fırtınada qaldı', 'hurt');
+    }
+    updateHud();
+  }
+
+  function updateBots(dt) {
+    if (!S.arena || !BOTS.length || ARENA.over) return;
+    var now = performance.now();
+    for (var i = 0; i < BOTS.length; i++) {
+      var b = BOTS[i];
+      if (!b.alive) continue;
+      b.t += dt / 1000;
+
+      // the storm always pushes them toward the middle
+      if (ZONE.active) {
+        var zd = Math.hypot(b.cx - ZONE.cx, b.cy - ZONE.cy);
+        if (zd > ZONE.r * 0.92) {
+          b.hp -= ZONE.dpsNow * 0.55 * (dt / 1000) * 3.2;
+          if (b.hp <= 0) { killBot(b, 'storm'); continue; }
+        }
+      }
+      if (b.retarget <= 0) {
+        b.retarget = 900 + rnd(1500);
+        var ang = rf() * Math.PI * 2;
+        var dist = 5 + rnd(12);
+        var tx = clamp(Math.round(ZONE.cx + Math.cos(ang) * Math.min(dist, ZONE.r)), 2, maze.cols - 3);
+        var ty = clamp(Math.round(ZONE.cy + Math.sin(ang) * Math.min(dist, ZONE.r)), 2, maze.rows - 3);
+        b.target = walkable(maze, tx, ty) ? { x: tx, y: ty } : null;
+      } else b.retarget -= dt;
+
+      if (b.target) {
+        var dx = b.target.x - b.cx, dy = b.target.y - b.cy;
+        if (dx === 0 && dy === 0) b.target = null;
+        else if (b.t > 0.22) {
+          b.t = 0;
+          var stepX = dx !== 0 ? Math.sign(dx) : 0;
+          var stepY = dx === 0 ? Math.sign(dy) : 0;
+          var nx = b.cx + stepX, ny = b.cy + stepY;
+          if (walkable(maze, nx, ny)) { b.cx = nx; b.cy = ny; b.moving = true; }
+          else b.target = null;
+        }
+      }
+      b.fx = lerp(b.fx, b.cx, 1 - Math.pow(0.0009, dt / 120));
+      b.fy = lerp(b.fy, b.cy, 1 - Math.pow(0.0009, dt / 120));
+
+      // shoot at the player when close enough and roughly in sight
+      if (player && S.hp > 0) {
+        var pd = Math.hypot(player.cx - b.cx, player.cy - b.cy);
+        if (pd < 6.5 && hasLine({ x: b.cx, y: b.cy }, { x: player.cx, y: player.cy }, maze)) {
+          b.shootT -= dt;
+          if (b.shootT <= 0) {
+            b.shootT = 1500 + rnd(1200);
+            var dmg = 4 + rnd(4);
+            if (S.arena && S.battery > 0) {
+              var abs = Math.min(S.battery, dmg * 0.6);
+              S.battery -= abs; dmg -= abs;
+            }
+            invuln = 0;
+            damage(Math.max(1, Math.round(dmg)), b.name + ' atəş açdı');
+            sfx('shot');
+          }
+        }
+      }
+    }
+  }
+
+  function drawBot(b) {
+    if (!IMG.brHeroes) return;
+    var x = isoX(b.fx, b.fy), y = isoY(b.fx, b.fy);
+    var siz = 92;
+    var row = clamp(b.skin, 0, 3);
+    var bob = Math.sin(b.t * 6) * 1.5;
+    drawShadow(x, y + HH * 0.04, siz * 0.22, HH * 0.22, 0.30);
+    ctx.save();
+    ctx.drawImage(IMG.brHeroes, 0 * 256, row * 256, 256, 256,
+      x - siz * 0.5, y - siz * 0.82 + bob, siz, siz);
+    ctx.restore();
+    // health pip
+    var w = 26, hp = clamp(b.hp / 100, 0, 1);
+    ctx.fillStyle = 'rgba(6,8,12,0.66)';
+    roundRect(ctx, x - w / 2, y - siz * 0.86, w, 4, 2);
+    ctx.fill();
+    ctx.fillStyle = hp > 0.5 ? '#8fd873' : (hp > 0.25 ? '#f2c14e' : '#e8564a');
+    roundRect(ctx, x - w / 2, y - siz * 0.86, w * hp, 4, 2);
+    ctx.fill();
+  }
+
+  // ---------------------------------------------------------- airdrops
+  function spawnAirdrop(forced) {
+    if (!maze || !maze.arena) return null;
+    var tries = 0, cx = 0, cy = 0, ok = false;
+    while (tries++ < 60 && !ok) {
+      var ang = rf() * Math.PI * 2;
+      var rr = rf() * Math.max(2, ZONE.active ? ZONE.r * 0.8 : maze.cols * 0.3);
+      cx = clamp(Math.round(ZONE.cx + Math.cos(ang) * rr), 3, maze.cols - 4);
+      cy = clamp(Math.round(ZONE.cy + Math.sin(ang) * rr), 3, maze.rows - 4);
+      ok = walkable(maze, cx, cy);
+    }
+    if (!ok) return null;
+    var rare = rf() < 0.34 || !!forced;
+    var ch = {
+      id: 'drop' + cx + '_' + cy + '_' + (AIDROPS.length + 1),
+      cx: cx, cy: cy, open: false, kind: 'airdrop', openT: 0,
+      weapon: rare ? pick(['shotgun', 'flintlock', 'flareLauncher', 'revolver']) : null,
+      rare: rare, fall: 1, drop: true
+    };
+    chests.push(ch);
+    AIDROPS.push(ch);
+    addFeed('<b>AIRDROP</b> düşdü — ' + (rare ? 'legendary' : 'hərbi sandıq'), 'level');
+    showBanner('AIRDROP DÜŞDÜ', 2600);
+    sfx('clear');
+    return ch;
+  }
+
+  function updateAirdrops(dt) {
+    if (!S.arena) return;
+    var now = performance.now();
+    if (!BR.nextDrop) BR.nextDrop = now + 26000;
+    if (!ARENA.over && now >= BR.nextDrop) {
+      BR.nextDrop = now + 34000 + rnd(12000);
+      spawnAirdrop(false);
+    }
+    for (var i = AIDROPS.length - 1; i >= 0; i--) {
+      var a = AIDROPS[i];
+      if (a.fall > 0) a.fall = Math.max(0, a.fall - dt / 2200);
+    }
+  }
+
+  // ---------------------------------------------------------- POIs
+  // Every POI is a cluster of the new building sprites, placed on open cells.
+  function populatePois() {
+    if (!maze || !maze.arena || !IMG.brBuild) return;
+    var m = maze;
+    var idx = m.idx;
+    var blocked = function (x, y) {
+      if (x < 2 || y < 2 || x >= m.cols - 3 || y >= m.rows - 3) return true;
+      return m.grid[idx(x, y)] !== 0;
+    };
+    function areaFree(cx, cy, r) {
+      for (var y = cy - r; y <= cy + r; y++) {
+        for (var x = cx - r; x <= cx + r; x++) if (blocked(x, y)) return false;
+      }
+      return true;
+    }
+    function put(cx, cy, cell, scale, flat) {
+      if (!cell) return;
+      props.push({ cx: cx, cy: cy, br: cell, brScale: scale || 1.42, flat: !!flat, twinkle: rf() * 6, poi: true });
+    }
+    var placed = 0;
+
+    // ---- military camp: watchtowers, tents, sandbag walls, a lit fire
+    for (var mc = 0; mc < 2 && placed < 8; mc++) {
+      var mx = 7 + rnd(m.cols - 16), my = 7 + rnd(m.rows - 16);
+      if (!areaFree(mx, my, 3)) continue;
+      placed++;
+      put(mx - 2, my - 2, BRB.tower, 1.7);
+      put(mx + 2, my - 2, BRB.tentGreen, 1.6);
+      put(mx + 2, my + 2, BRB.tentCamo, 1.5);
+      put(mx, my, BRB.campfire, 1.0, true);
+      put(mx - 2, my + 2, BRB.sandbagWall, 1.3);
+      put(mx + 1, my, BRB.crates, 1.1);
+      // a supply chest inside the camp
+      chests.push({ id: 'poi' + mx + '_' + my, cx: mx + 1, cy: my + 1, open: false, kind: 'weapon', weapon: pick(Object.keys(WEAPONS)), openT: 0 });
+      // sandbags make the camp defensible
+      m.grid[idx(mx - 1, my + 1)] = 1;
+      m.grid[idx(mx + 1, my - 1)] = 1;
+    }
+
+    // ---- ruined colosseum: a big landmark in the middle of the field
+    var cxo = Math.round(m.cols / 2), cyo = Math.round(m.rows / 2);
+    if (areaFree(cxo, cyo, 2)) {
+      put(cxo - 1, cyo - 1, BRB.colosseum, 2.1);
+      put(cxo + 1, cyo + 1, BRB.ruinArches, 1.7);
+      props.push({ cx: cxo + 2, cy: cyo - 2, flat: true, br: [3, 7], brScale: 1.1, twinkle: rf() * 6, poi: true });
+    }
+
+    // ---- village: shacks, huts and fences
+    for (var v = 0; v < 3; v++) {
+      var vx = 6 + rnd(m.cols - 14), vy = 6 + rnd(m.rows - 14);
+      if (!areaFree(vx, vy, 2)) continue;
+      put(vx, vy, v % 2 ? BRB.hut : BRB.shack, 1.5);
+      put(vx + 2, vy, BRB.fenceRow, 1.2);
+      put(vx, vy + 2, BRB.stoneHut, 1.3);
+      chests.push({ id: 'vil' + vx + '_' + vy, cx: vx + 1, cy: vy + 1, open: false, kind: 'loot', weapon: null, openT: 0 });
+    }
+
+    // ---- ruins of the old keep: broken arches + columns
+    for (var r2 = 0; r2 < 3; r2++) {
+      var rx = 6 + rnd(m.cols - 14), ry = 6 + rnd(m.rows - 14);
+      if (!areaFree(rx, ry, 2)) continue;
+      put(rx, ry, BRB.keepA, 1.8);
+      put(rx + 2, ry + 1, BRB.keepB, 1.7);
+      put(rx - 1, ry + 2, BRB.ruinColonnade, 1.4);
+    }
+
+    // ---- a shallow lake with a wooden bridge: purely visual, still walkable
+    var lx = Math.round(m.cols * (rf() < 0.5 ? 0.24 : 0.76));
+    var ly = Math.round(m.rows * (rf() < 0.5 ? 0.26 : 0.74));
+    for (var oy = -3; oy <= 3; oy++) {
+      for (var ox = -4; ox <= 4; ox++) {
+        var tx2 = lx + ox, ty2 = ly + oy;
+        if (tx2 < 2 || ty2 < 2 || tx2 >= m.cols - 2 || ty2 >= m.rows - 2) continue;
+        if (Math.abs(ox) + Math.abs(oy) > 5) continue;
+        if (m.grid[idx(tx2, ty2)] !== 0) continue;
+        var water = oy === 0 && Math.abs(ox) < 3;
+        wild.push({ gx: tx2, gy: ty2, kind: water ? 5 : 4, seed: rf(), fade: 0 });
+      }
+    }
+    // bridge planks across the middle
+    for (var bo = -2; bo <= 2; bo++) put(lx + bo, ly, [4 + (bo & 1), 6], 1.0, true);
+
+    // ---- scattered nature around the field so it does not look empty
+    var trees = [BRN.oak, BRN.oak2, BRN.pine, BRN.deadTree, BRN.deadTree2, BRN.bush, BRN.rock, BRN.outcrop];
+    for (var tr = 0; tr < 26; tr++) {
+      var txx = 4 + rnd(m.cols - 8), tyy = 4 + rnd(m.rows - 8);
+      if (blocked(txx, tyy)) continue;
+      var cellN = pick(trees);
+      props.push({ cx: txx, cy: tyy, brNat: cellN, brScale: 1.35, flat: false, twinkle: rf() * 6, poi: true });
+    }
+  }
+
+  // ---------------------------------------------------------- shop
+  var shopTab = 'skins';
+
+  function shopItems(tab) {
+    var out = [];
+    if (tab === 'skins') {
+      Object.keys(SKINS).forEach(function (k) {
+        out.push({ id: k, tab: 'skins', name: SKINS[k].name, desc: SKINS[k].desc, price: SKINS[k].price, cell: [k === 'miner' ? 0 : SKINS[k].row, 0], hero: SKINS[k].row });
+      });
+    } else if (tab === 'weapons') {
+      Object.keys(SHOP_WEAPONS).forEach(function (k) {
+        var w = WEAPONS[k];
+        out.push({ id: k, tab: 'weapons', name: w.name, desc: (w.kind === 'melee' ? 'Yaxın döyüş' : 'Atəşli silah') + ' · başlanğıc silahı', price: SHOP_WEAPONS[k].price, gun: k });
+      });
+    } else {
+      Object.keys(PERKS).forEach(function (k) {
+        out.push({ id: k, tab: 'perks', name: PERKS[k].name, desc: PERKS[k].desc, price: PERKS[k].price, icon: k === 'none' ? [7, 1] : [6, 7] });
+      });
+    }
+    return out;
+  }
+
+  function renderShop() {
+    var grid = document.getElementById('shop-grid');
+    if (!grid) return;
+    var items = shopItems(shopTab);
+    grid.innerHTML = '';
+    items.forEach(function (it) {
+      var owned = it.price === 0 || owns(it.tab + ':' + it.id);
+      var equipped = (it.tab === 'skins' && SAVE.skin === it.id) ||
+        (it.tab === 'weapons' && SAVE.weapon === it.id) ||
+        (it.tab === 'perks' && SAVE.perk === it.id);
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'shop-card' + (equipped ? ' equipped' : '') + (owned ? ' owned' : '');
+      card.innerHTML =
+        '<canvas class="shop-art" width="96" height="96"></canvas>' +
+        '<span class="shop-name">' + esc(it.name) + '</span>' +
+        '<span class="shop-desc">' + esc(it.desc) + '</span>' +
+        '<span class="shop-price">' + (equipped ? 'SEÇİLİB' : (owned ? 'SEÇ' : '<i class="c-ico"></i>' + it.price)) + '</span>';
+      var c = card.querySelector('canvas');
+      var cc = c.getContext('2d');
+      cc.imageSmoothingEnabled = true;
+      if (it.hero != null && IMG.brHeroes) {
+        cc.drawImage(IMG.brHeroes, 0, it.hero * 256, 256, 256, 4, 0, 88, 88);
+      } else if (it.gun && IMG.brGuns) {
+        var gi = it.gun === 'crowbar' ? 12 : it.gun === 'machete' ? 20 : it.gun === 'crossbow' ? 7 :
+          it.gun === 'revolver' ? 5 : it.gun === 'shotgun' ? 8 : it.gun === 'flintlock' ? 6 : 18;
+        cc.drawImage(IMG.brGuns, (gi % 8) * 128, Math.floor(gi / 8) * 128, 128, 128, 4, 8, 88, 74);
+      } else if (it.icon && IMG.brUi) {
+        cc.drawImage(IMG.brUi, it.icon[0] * 128, it.icon[1] * 128, 128, 128, 8, 8, 80, 80);
+      }
+      card.addEventListener('click', function () { buyShop(it); });
+      grid.appendChild(card);
+    });
+  }
+
+  function buyShop(it) {
+    var msg = document.getElementById('shop-msg');
+    var owned = it.price === 0 || owns(it.tab + ':' + it.id);
+    if (!owned) {
+      if (SAVE.gold < it.price) {
+        if (msg) { msg.textContent = 'Kifayət qızıl yoxdur — daha çox oyna.'; msg.className = 'shop-msg bad'; }
+        return;
+      }
+      SAVE.gold -= it.price;
+      giveOwned(it.tab + ':' + it.id);
+      if (msg) { msg.textContent = it.name + ' açıldı!'; msg.className = 'shop-msg good'; }
+      sfx('clear');
+    } else if (msg) {
+      msg.textContent = it.name + ' seçildi.';
+      msg.className = 'shop-msg good';
+    }
+    if (it.tab === 'skins') SAVE.skin = it.id;
+    else if (it.tab === 'weapons') SAVE.weapon = it.id;
+    else SAVE.perk = it.id;
+    saveSave();
+    paintWallet();
+    renderShop();
+    paintHeroPreview(true);
+  }
+
+  function openShop() {
+    if (S.mode === 'playing') pauseGame();
+    renderShop();
+    paintWallet();
+    showScreen('shop');
+  }
+
+  // ---------------------------------------------------------- hero preview
+  function paintHeroPreview(force) {
+    var cv = document.getElementById('hero-preview');
+    if (!cv || !IMG.brHeroes) return;
+    var c = cv.getContext('2d');
+    var w = cv.width, h = cv.height;
+    c.clearRect(0, 0, w, h);
+    var t = performance.now() * 0.001;
+    var row = (SKINS[SAVE.skin] || SKINS.miner).row;
+    var bob = Math.sin(t * 1.8) * 5;
+
+    // ground light pool
+    var g = c.createRadialGradient(w / 2, h * 0.86, 4, w / 2, h * 0.86, w * 0.36);
+    g.addColorStop(0, 'rgba(255,206,120,0.28)');
+    g.addColorStop(1, 'rgba(255,180,80,0)');
+    c.fillStyle = g;
+    c.beginPath();
+    c.ellipse(w / 2, h * 0.86, w * 0.34, w * 0.11, 0, 0, Math.PI * 2);
+    c.fill();
+
+    // storm rim glow behind the hero
+    var rg = c.createRadialGradient(w / 2, h * 0.46, 8, w / 2, h * 0.46, w * 0.46);
+    rg.addColorStop(0, 'rgba(150,100,255,0.22)');
+    rg.addColorStop(1, 'rgba(120,70,220,0)');
+    c.fillStyle = rg;
+    c.beginPath();
+    c.arc(w / 2, h * 0.46, w * 0.46, 0, Math.PI * 2);
+    c.fill();
+
+    var s = w * 0.80;
+    c.imageSmoothingEnabled = true;
+    c.drawImage(IMG.brHeroes, 0, row * 256, 256, 256, (w - s) / 2, h * 0.16 + bob, s, s);
+
+    // light cone from the helmet lamp
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    var lx = w / 2 - s * 0.03, ly = h * 0.16 + bob + s * 0.17;
+    var lg = c.createRadialGradient(lx, ly, 0, lx, ly, s * 0.22);
+    lg.addColorStop(0, 'rgba(255,244,196,0.55)');
+    lg.addColorStop(1, 'rgba(255,200,90,0)');
+    c.fillStyle = lg;
+    c.fillRect(lx - s * 0.25, ly - s * 0.25, s * 0.5, s * 0.5);
+    c.restore();
+
+    // a dust mote or two drifting past for life
+    for (var i = 0; i < 5; i++) {
+      var px = (w * 0.2 + ((t * 14 + i * 71) % (w * 0.6)));
+      var py = h * 0.30 + Math.sin(t * 1.1 + i) * 26 + i * 12;
+      c.fillStyle = 'rgba(255,232,190,' + (0.10 + 0.10 * Math.sin(t * 2 + i)) + ')';
+      c.beginPath();
+      c.arc(px, py, 1.8, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+
+  // ---------------------------------------------------------- BR solo flow
+  function startBrSolo() {
+    if (inRoom()) doLeaveRoom();
+    startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
+    ARENA.practice = false;
+    BR.solo = true;
+    BR.nextDrop = 0;
+    BR.reward = 0;
+    ARENA.nextWaveAt = performance.now() + 1e9;   // no monster waves in BR solo
+    initZone();
+    spawnBots(11);
+    AIDROPS = [];
+    S.armor = 0;
+    if (SAVE.perk === 'tough') { S.maxHp = 125; S.hp = 125; }
+    if (SAVE.perk === 'swift') player.stepMs = Math.round(MOVE_MS * 0.88);
+    if (SAVE.weapon && WEAPONS[SAVE.weapon]) {
+      INV.weapons = [SAVE.weapon];
+      INV.idx = 0;
+      if (WEAPONS[SAVE.weapon].ammo) INV.ammo[WEAPONS[SAVE.weapon].ammo] = 12;
+      updateWeaponBar();
+    }
+    setTimeout(function () { spawnAirdrop(true); }, 9000);
+    showBanner('SON ZONA — 12 oyunçu, bir qalib', 3200);
+  }
+
+  function brPlacement() {
+    // you placed just above everyone still alive
+    return Math.max(1, botsAlive() + (S.hp > 0 ? 1 : 1));
+  }
+
+  function brReward(win) {
+    var gold = 40 + BR.killsBots * 35 + Math.round(S.time / 4000);
+    if (win) gold += 250;
+    BR.reward = gold;
+    addGold(gold);
+    SAVE.runs++;
+    if (win) SAVE.wins++;
+    saveSave();
+    return gold;
+  }
+
+  function showReward(id, gold) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('hidden');
+    el.innerHTML = 'Ödül: <b>+' + gold + '</b> qızıl &nbsp;·&nbsp; Cəmi: <b>' + SAVE.gold + '</b>';
+  }
+
+  // ---------------------------------------------------------- rewards hook
+  function brFinish(win, msg) {
+    var gold = brReward(win);
+    if (win) {
+      setText('clear-title', 'SON ZONA QALİBİ');
+      setText('clear-sub', 'Halqa səni udmadı — səhranın son sağ qalanı sənsən.');
+      setText('clear-stat1-label', 'Yer');
+      setText('clear-level', '1 / ' + (BR.bots + 1));
+      setText('clear-stat3-label', 'Can');
+      setText('clear-hp', Math.round(S.hp));
+      setText('clear-stat4-label', 'Öldürmə');
+      setText('clear-coins', BR.killsBots);
+      showReward('clear-reward', gold);
+      var rb = document.getElementById('btn-next');
+      if (rb) rb.textContent = 'YENİDƏN OYNA';
+    } else {
+      setText('over-title', 'ZONADAN ÇIXDIN');
+      setText('over-sub', msg || 'Fırtına halqası səni uddu.');
+      setText('over-stat1-label', 'Yer');
+      setText('over-level', '#' + brPlacement() + ' / ' + (BR.bots + 1));
+      setText('over-stat3-label', 'Öldürmə');
+      setText('over-coins', BR.killsBots);
+      showReward('over-reward', gold);
+    }
+  }
+
+  function wireSonZona() {
+    var b = function (id) { return document.getElementById(id); };
+    var play = b('btn-start');
+    if (play) play.addEventListener('click', startBrSolo);
+    var dun = b('btn-dungeon');
+    if (dun) dun.addEventListener('click', function () { playSolo(); });
+    var dun2 = b('btn-dungeon-2');
+    if (dun2) dun2.addEventListener('click', function () { playSolo(); });
+    var shop = b('btn-shop');
+    if (shop) shop.addEventListener('click', openShop);
+    var close = b('btn-shop-close');
+    if (close) close.addEventListener('click', function () {
+      if (S.mode === 'paused') { resumeGame(); return; }
+      showScreen('start');
+    });
+    var tabs = document.querySelectorAll('[data-shop-tab]');
+    for (var i = 0; i < tabs.length; i++) {
+      (function (tab) {
+        tab.addEventListener('click', function () {
+          shopTab = tab.getAttribute('data-shop-tab');
+          for (var j = 0; j < tabs.length; j++) tabs[j].classList.toggle('active', tabs[j] === tab);
+          renderShop();
+        });
+      })(tabs[i]);
+    }
+    loadSave();
+    paintWallet();
+    paintHeroPreview(true);
+
+    // the hero stage keeps breathing while the menu is up
+    (function loop() {
+      if (S.mode === 'menu' || S.mode === 'loading') paintHeroPreview();
+      requestAnimationFrame(loop);
+    })();
+  }
+
   // ---------------------------------------------------------- boot
   function loadImage(src) {
     return new Promise(function (resolve) {
@@ -4943,6 +5778,7 @@
 
   function bootWiring() {
     var b = function (id) { return document.getElementById(id); };
+    wireSonZona();
     if (b('btn-start')) b('btn-start').addEventListener('click', playSolo);
     if (b('btn-solo-br')) b('btn-solo-br').addEventListener('click', playSoloArena);
     if (b('btn-clear-menu')) b('btn-clear-menu').addEventListener('click', toMenu);
@@ -4994,12 +5830,18 @@
     var srcs = [
       'assets/tiles.png', 'assets/traps.png', 'assets/props.png', 'assets/items.png',
       'assets/player.png', 'assets/monsters.png', 'assets/ui.png', 'assets/weapons.png',
-      'assets/nature.png', 'assets/ground.png'
+      'assets/nature.png', 'assets/ground.png',
+      'assets/br_ground.png', 'assets/br_build.png', 'assets/br_walls.png',
+      'assets/br_nature.png', 'assets/br_loot.png', 'assets/br_weapons.png',
+      'assets/br_ui.png', 'assets/br_heroes.png', 'assets/br_guns.png'
     ];
     Promise.all(srcs.map(loadImage)).then(function (r) {
       IMG.tiles = r[0]; IMG.traps = r[1]; IMG.props = r[2]; IMG.items = r[3];
       IMG.player = r[4]; IMG.monsters = r[5]; IMG.ui = r[6]; IMG.weapons = r[7];
       IMG.nature = r[8]; IMG.ground = r[9];
+      IMG.brGround = r[10]; IMG.brBuild = r[11]; IMG.brWalls = r[12];
+      IMG.brNature = r[13]; IMG.brLoot = r[14]; IMG.brWeapons = r[15];
+      IMG.brUi = r[16]; IMG.brHeroes = r[17]; IMG.brGuns = r[18];
       var missing = [];
       ['tiles', 'traps', 'props', 'items', 'player', 'monsters', 'ui', 'weapons'].forEach(function (k) {
         if (!IMG[k]) missing.push(k);

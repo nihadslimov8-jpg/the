@@ -6,3 +6,7 @@ tools/
 *.log
 .DS_Store
 .dev.vars
+tmp_atlas/
+rawsheets/
+tools_*.py
+assets/logo-raw.png
