@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<meta name="theme-color" content="#05070c" />
-<title>Ember Labyrinth | Zindan Labirinti (ko-op)</title>
-<meta name="description" content="Fənərinlə qaranlıq zindanda silah tap, qara quşlardan qorun və dostlarınla eyni labirintdə çıxışa çat." />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23090a10'/%3E%3Cpath d='M16 4c3 5 6 7 6 12a6 6 0 1 1-12 0c0-5 3-7 6-12z' fill='%23f0a33d'/%3E%3Cpath d='M16 12c1.4 2.4 3 3.4 3 6a3 3 0 1 1-6 0c0-2.6 1.6-3.6 3-6z' fill='%23ffe1a8'/%3E%3C/svg%3E" />
+<meta name="theme-color" content="#0a0c11" />
+<title>Xarabalar — Labirint və Səhra Döyüşü</title>
+<meta name="description" content="Tərk edilmiş xarabalıqlarda silah tap, canavarlardan qorun və sağ qal. Tək, ko-op və ya açıq səhra döyüşü." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2310141b'/%3E%3Cpath d='M6 24h20v3H6z' fill='%23c8a765'/%3E%3Cpath d='M10 24V12h3v12zM19 24V9h3v15z' fill='%23e8d5a5'/%3E%3Cpath d='M9 12h5v2H9zM18 9h5v2h-5z' fill='%23c8a765'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
 
-<canvas id="game-canvas" aria-label="Labirint oyun sahəsi"></canvas>
+<canvas id="game-canvas" aria-label="Oyun sahəsi"></canvas>
 
 <!-- ======================= HUD ======================= -->
 <div id="hud" class="hud">
@@ -28,17 +28,20 @@
   </div>
 
   <div class="hud-center">
-    <canvas class="hearts" id="hud-hearts" width="130" height="34" aria-label="Can sayı"></canvas>
-    <div class="batt-wrap" aria-label="Batareya">
-      <canvas id="hud-batt" width="52" height="30"></canvas>
+    <div class="vitals">
+      <canvas id="hud-hearts" width="178" height="30" aria-label="Can zolağı"></canvas>
+      <div class="batt-wrap" aria-label="Batareya">
+        <canvas id="hud-batt" width="52" height="30"></canvas>
+      </div>
+      <div class="key-slot" aria-label="Açar">
+        <canvas id="hud-key" width="40" height="40"></canvas>
+      </div>
+      <canvas class="coins" id="hud-coins" width="74" height="30" aria-label="Qızıl"></canvas>
     </div>
-    <div class="key-slot" aria-label="Açar">
-      <canvas id="hud-key" width="40" height="40"></canvas>
-    </div>
-    <canvas class="coins" id="hud-coins" width="74" height="30" aria-label="Qızıl"></canvas>
   </div>
 
   <div class="hud-right">
+    <div id="alive-pill" class="alive-pill hidden">Sağ qalan: <b>0</b></div>
     <button class="icon-btn" id="btn-sound" title="Səsi aç/bağla (M)" aria-label="Səsi aç və ya bağla">♪</button>
     <button class="icon-btn" id="btn-pause" title="Fasilə (Esc)" aria-label="Oyunu dayandır">❚❚</button>
   </div>
@@ -48,9 +51,9 @@
 <div id="weapon-bar" class="weapon-bar" aria-label="Silahlar"></div>
 <div id="ammo-readout" class="ammo-readout">-</div>
 
-<!-- party roster -->
+<!-- live players -->
 <div id="party" class="party hidden">
-  <p class="party-title">Komanda</p>
+  <p class="party-title">Oyunçular</p>
   <div id="party-list"></div>
 </div>
 
@@ -59,10 +62,12 @@
 
 <!-- minimap -->
 <div class="minimap-wrap">
-  <canvas id="minimap" aria-label="Mini xəritə"></canvas>
+  <canvas id="minimap" aria-label="Kiçik xəritə"></canvas>
 </div>
 
 <div id="prompt" class="prompt"></div>
+
+<div id="banner" class="banner hidden"></div>
 
 <div id="compass" class="compass hidden" aria-hidden="true">
   <span class="compass-arrow" id="compass-arrow">➤</span>
@@ -72,22 +77,21 @@
 <div id="screen-start" class="screen">
   <div class="screen-inner">
     <div class="torch-glow" aria-hidden="true"></div>
-    <p class="eyebrow">Zindan · Fənər · Ko-op</p>
+    <p class="eyebrow">Tərk edilmiş şəhər xarabalıqları</p>
     <h1 class="title">
-      <span class="title-main">EMBER</span>
-      <span class="title-sub">LABYRINTH</span>
+      <span class="title-main">XARABALAR</span>
     </h1>
-    <p class="tagline">Batareya bitməzdən əvvəl açarı tap, silahını sandıqdan çıxar və çıxışa çat. Tək və ya dostlarınla.</p>
+    <p class="tagline">Fənərin işığı ilə labirintin dərinliyinə en — ya da açıq səhrada son sağ qalan ol.</p>
 
     <div class="start-actions">
       <button class="btn-primary" id="btn-start">TƏK OYNA</button>
+      <button class="btn-secondary" id="btn-solo-br">SƏHRA DÖYÜŞÜ (tək məşq)</button>
     </div>
 
-    <!-- multiplayer -->
-    <section class="lobby" aria-label="Multiplayer otaq">
+    <section class="lobby" aria-label="Onlayn otaqlar">
       <header class="lobby-head">
-        <h2>Ko-op otaq</h2>
-        <p>Eyni kodla girən hər kəs eyni labirintdə oynayır.</p>
+        <h2>Onlayn</h2>
+        <p>Otaq yarat, kodu paylaş və ya açıq otaqlardan birinə qoşul.</p>
       </header>
 
       <div class="lobby-row">
@@ -101,12 +105,21 @@
         </div>
       </div>
 
-      <div class="lobby-tabs" role="tablist">
+      <div class="lobby-tabs mode-tabs" role="tablist">
+        <button id="tab-coop" class="ltab active" role="tab" type="button">Labirint (ko-op)</button>
+        <button id="tab-br" class="ltab" role="tab" type="button">Battle Royale</button>
+      </div>
+
+      <div class="lobby-tabs role-tabs" role="tablist">
         <button id="tab-create" class="ltab active" role="tab" type="button">Otaq yarat</button>
         <button id="tab-join" class="ltab" role="tab" type="button">Kodla qoşul</button>
       </div>
 
       <div id="create-controls" class="lobby-pane active">
+        <div class="cap-row" id="cap-row">
+          <span class="cap-label">Oyunçu sayı</span>
+          <div class="cap-picker" id="cap-picker"></div>
+        </div>
         <button class="btn-secondary" id="btn-create" type="button">OTAĞI YARAT</button>
         <div class="code-box">
           <span class="code-label">Otaq kodu</span>
@@ -125,12 +138,28 @@
       </div>
 
       <div id="room-ready" class="room-ready hidden">
-        <button class="btn-primary" id="btn-play-room" type="button">OYNA</button>
-        <p class="room-ready-hint">Otaqdasan. Dostların kodu daxil edib qoşula bilər.</p>
+        <div class="code-box room-code-box">
+          <span class="code-label">Otaq kodu</span>
+          <b id="room-code-live">------</b>
+          <button class="mini-btn" id="btn-copy-code-live" type="button" title="Kodu kopyala">Kopyala</button>
+        </div>
+        <button class="btn-primary" id="btn-play-room" type="button">BAŞLA</button>
+        <button class="btn-link" id="btn-leave-live" type="button">Otaqdan çıx</button>
+        <p class="room-ready-hint" id="room-ready-hint">Dostların bu kodu daxil edib qoşula bilər.</p>
       </div>
 
       <p id="lobby-status" class="lobby-status"></p>
       <div id="lobby-players" class="lobby-players"></div>
+    </section>
+
+    <section class="open-rooms" aria-label="Açıq otaqlar">
+      <header class="open-head">
+        <h2>Açıq otaqlar</h2>
+        <button class="mini-btn" id="btn-refresh-rooms" type="button">Yenilə</button>
+      </header>
+      <div id="open-rooms" class="rooms-list">
+        <p class="rooms-empty">Hazırda açıq otaq yoxdur.</p>
+      </div>
     </section>
 
     <div class="controls-grid">
@@ -143,14 +172,13 @@
     </div>
 
     <ul class="rules">
-      <li><b class="g">Qızıl açarı</b> sandıqdan tap. Çıxış qapısı yalnız onunla açılır.</li>
-      <li><b class="w">Silah sandıqları</b> mavi işıq saçır: qazma, gürz, arbalet, revolver, tüfəng, fişəng atan.</li>
-      <li><b class="r">Üç fərqli qara quş</b> var: izləyici, qoxu alan və hücumçu. Fənər onları qorxudur, silah isə öldürür.</li>
-      <li><b class="y">Batareya</b> və <b class="y">mərmi</b> yığ. Batareya bitərsə qaranlıq qalır.</li>
-      <li>Ko-opda açar, sandıq və düşmənlər hamı üçün ortaqdır. Yoldaşını tək qoyma.</li>
+      <li>Labirintdə qızıl açarı sandıqdan tap, çıxış qapısı yalnız onunla açılır.</li>
+      <li>Açıq səhrada silah yığ, oyunçularla və gələn sürü ilə vuruş, son sağ qalan qazanır.</li>
+      <li>Canavarlar qaranlıqdan gəlir. Fənər onları qorxudur, silah isə öldürür.</li>
+      <li>Tələlər keçilməli yerlərdə qurulmur — həmişə yan yol var.</li>
     </ul>
 
-    <p class="hint-line">Esc: fasilə &nbsp;·&nbsp; M: səs &nbsp;·&nbsp; R: mərhələni yenidən &nbsp;·&nbsp; 1-5: silah seç</p>
+    <p class="hint-line">Esc: fasilə &nbsp;·&nbsp; M: səs &nbsp;·&nbsp; 1-5: silah seç</p>
   </div>
 </div>
 
@@ -161,11 +189,11 @@
     <div class="panel-stats">
       <div><span>Mərhələ</span><b id="pause-level">1</b></div>
       <div><span>Zaman</span><b id="pause-time">0:00</b></div>
-      <div><span>Can</span><b id="pause-hp">3</b></div>
+      <div><span>Can</span><b id="pause-hp">100</b></div>
       <div><span>Batareya</span><b id="pause-batt">100%</b></div>
     </div>
     <button class="btn-primary" id="btn-resume">DAVAM ET</button>
-    <button class="btn-ghost" id="btn-restart">Mərhələni yenidən başlat</button>
+    <button class="btn-ghost" id="btn-restart">Bölməni yenidən başlat</button>
     <button class="btn-ghost" id="btn-quit">Ana menyu</button>
   </div>
 </div>
@@ -174,28 +202,29 @@
 <div id="screen-clear" class="screen screen-blur hidden">
   <div class="screen-inner narrow">
     <div class="flame-badge" aria-hidden="true"></div>
-    <h2 class="panel-title accent">ÇIXIŞ TAPILDI</h2>
-    <p class="panel-sub">Fənər hələ də yanır. Daha dərinə en.</p>
+    <h2 class="panel-title accent" id="clear-title">ÇIXIŞ TAPILDI</h2>
+    <p class="panel-sub" id="clear-sub">Fənər hələ də yanır. Daha dərinə en.</p>
     <div class="panel-stats">
       <div><span>Mərhələ</span><b id="clear-level">1</b></div>
       <div><span>Vaxt</span><b id="clear-time">0:00</b></div>
-      <div><span>Can</span><b id="clear-hp">3</b></div>
+      <div><span>Can</span><b id="clear-hp">100</b></div>
       <div><span>Qızıl</span><b id="clear-coins">0</b></div>
     </div>
-    <button class="btn-primary" id="btn-next">NÖVBƏTİ MƏRHƏLƏ</button>
-    <p class="hint-line small">Növbəti labirint artıq hazırdır. Space ilə də keçə bilərsən.</p>
+    <button class="btn-primary" id="btn-next">NÖVBƏTİ BÖLMƏ</button>
+    <button class="btn-ghost" id="btn-clear-menu">Ana menyu</button>
+    <p class="hint-line small">Space ilə də keçə bilərsən.</p>
   </div>
 </div>
 
 <!-- ======================= GAME OVER ======================= -->
 <div id="screen-over" class="screen screen-blur hidden">
   <div class="screen-inner narrow">
-    <h2 class="panel-title danger">QARANLIQ UDDU</h2>
-    <p class="panel-sub">Qara quşlar səni tapdı.</p>
+    <h2 class="panel-title danger" id="over-title">OYUN BİTDİ</h2>
+    <p class="panel-sub" id="over-sub">Qaranlıq canlıları səni tapdı.</p>
     <div class="panel-stats">
-      <div><span>Çatdığın mərhələ</span><b id="over-level">1</b></div>
-      <div><span>Ümumi vaxt</span><b id="over-time">0:00</b></div>
-      <div><span>Qızıl</span><b id="over-coins">0</b></div>
+      <div><span id="over-stat1-label">Mərhələ</span><b id="over-level">1</b></div>
+      <div><span>Vaxt</span><b id="over-time">0:00</b></div>
+      <div><span id="over-stat3-label">Qızıl</span><b id="over-coins">0</b></div>
     </div>
     <button class="btn-primary" id="btn-retry">YENİDƏN CƏHD</button>
     <button class="btn-ghost" id="btn-menu">Ana menyu</button>
@@ -217,7 +246,7 @@
   </div>
 </div>
 
-<div id="loading" class="loading"><span>Fənər yandırılır…</span></div>
+<div id="loading" class="loading"><span>Yüklənir…</span></div>
 
 <script src="net.js"></script>
 <script src="game.js"></script>

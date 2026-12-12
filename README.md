@@ -1,197 +1,148 @@
-# Ember Labyrinth — Zindan Labirinti (ko-op)
+# XARABALAR — Labirint və Səhra Döyüşü
 
-Qaranlıq zindanda keçən **statik** (backend-siz) izometrik piksel-labirint oyunu.
-Supabase Realtime ilə **real vaxtda ko-op multiplayer** dəstəkləyir — öz serverimiz yoxdur,
-bütün sinxronizasiya Supabase kanalı üzərindən gedir.
+Statik (backend-siz) izometrik oyun. İki rejim var: **labirint ko-op** (qaranlıq zindanda
+açar tapıb çıxışa çatmaq) və **açıq səhra döyüşü / Battle Royale** (böyük səhrada silah yığ,
+oyunçularla və gələn sürü ilə vuruş, son sağ qalan qazanır).
 
 ## Layihə
-- **Ad**: Ember Labyrinth
-- **Məqsəd**: Fənər batareyası bitməzdən əvvəl sandıqdan qızıl açarı tap, qara quşlardan qorun
-  və çıxış qapısına çat — tək və ya dostlarınla.
-- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D) + Supabase Realtime (WebSocket).
-  Framework, build addımı, Node.js server, öz API-miz və öz WebSocket serverimiz yoxdur.
-
-## Oynamaq
-Statik hostinqin istənilən yerinə qoyun (Render / GitHub Pages / Netlify / Cloudflare Pages).
-`index.html`-i açmaq kifayətdir.
+- **Ad**: XARABALAR
+- **Məqsəd**: Yığcam, sürətli, brauzerdə açılan izometrik döyüş oyunu — tək, ko-op və onlayn.
+- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D). Framework, build addımı, öz API-miz və
+  öz serverimiz yoxdur. Onlayn hissə brauzerdən birbaşa **MQTT-over-WebSocket** ilə publik brokerə gedir.
 
 ## İşləyən funksiyalar
 
-### Multiplayer (Supabase Realtime)
-- **Otaq yaratma** → 6 simvolluq unikal kod (I/O/0/1 oxşar hərflər çıxarılıb ki, ucadan deyilə bilsin).
-- **Kodla qoşulma** → eyni kodla girən hər kəs **eyni labirintdə** oynayır: xəritə birbaşa otaq kodundan yaradılır (otaq kodu = seed), ona görə host və qoşulanlar eyni xəritəni görür.
-- **Presence** → otaqdakı oyunçular canlı izlənilir: ad, rəng, can, mərhələ, silah.
-- **Mövqə sinxronu** → `broadcast` ilə ~95 ms throttle, hərəkət addım-addım interpolasiya olunur.
-- **Oyun hadisələri** sinxron: sandıq açma, açar tapma, əşya yığma, tələ, düşmən ölümü, zərbə, mərhələ keçidi.
-- **Host authority**: otaqda ən kiçik id-li klient düşmənləri simulyasiya edir və 110 ms-də bir
-  snapshot yayımlayır. Qalan klientlər yalnız render edir — düşmənlər iki dəfə hərəkət etmir.
-  Host çıxsa, hostluq avtomatik keçir.
-- **Can / zədə** hər oyunçuda ayrıdır (öz tərəfinizdə hesablanır), sandıq və açar ortaqdır.
-- **Yenidən qoşulma**: bağlantı düşsə, 6 cəhdə qədər eksponensial geri çəkilmə ilə bərpa olunur.
-- **Təhlükəsizlik**: brauzerdə yalnız **anon (public) açar** var. `service_role` / secret açar
-  koda heç vaxt düşmür. Spam qorunması: 12 hadisə/saniyə limiti, mövqeyə throttle.
+### Rejimlər
+| Rejim | Necə başlayır | Məqsəd |
+|---|---|---|
+| **Labirint (tək)** | `TƏK OYNA` | Açarı tap, çıxışa çat, mərhələ-mərhələ dərinə en |
+| **Labirint (ko-op)** | Otaq yarat / kodla qoşul | Komanda ilə eyni xəritədə açar tap və çıx |
+| **Səhra döyüşü (məşq)** | `SƏHRA DÖYÜŞÜ (tək məşq)` | 6 dalğa sürünü dəf et |
+| **Battle Royale (onlayn)** | BR otağı yarat (2–10 nəfər) | Son sağ qalan qazanır |
 
-### Silah sistemi (yeni)
-Sandıqlardan çıxan silahlar döyüşü tamamilə dəyişir:
+### Onlayn (otaq sistemi)
+- **Otaq yaratma** → 6 simvolluq kod (I/O/0/1 kimi oxşar simvollar çıxarılıb).
+  Kod **otaq açıq olduğu müddətdə həmişə görünür** (həm "otaq yarat" panelində, həm canlı otaq panelində)
+  və `Kopyala` düyməsi ilə kopyalanır.
+- **Kodla qoşulma** → 6 simvol yaz, `QOŞUL`. Kod səhv/doludursa aydın xəta mesajı çıxır.
+- **Açıq otaqlar siyahısı** → lobbidə bütün açıq otaqlar canlı görünür: rejim (`Labirint`/`Səhra`),
+  kod, host adı, `nəfər/cap`. Bir kliklə qoşulmaq olur. Boş siyahıda `Yenilə` düyməsi var.
+- **Oyunçu sayı seçimi** → otaq yaradanda 2–10 arası seçilir (BR rejimində oyunçu sayı,
+  labirintdə komanda sayı). Seçim otaq elanında da görünür, dolmuş otağa qoşulmaq mümkün deyil.
+- **Birlikdə başlama** → host `BAŞLA` basanda `start` hadisəsi otağa yayımlanır (təkrar göndərilir),
+  bütün oyunçular eyni xəritəni qurub eyni vaxtda oyuna düşür.
+- **Presence** → ad, rəng, can, mərhələ, silah, `dead` bayrağı; 4 saniyəlik heartbeat, 16 saniyə TTL.
+- **Mövqə** → `pos` kanalı, ~85 ms throttle, addım-addım interpolasiya.
+- **Host authority** → ən kiçik id-li klient canavarları simulyasiya edir, 110 ms-də bir snapshot
+  yayımlayır; qalanlar yalnız render edir. Host çıxsa hostluq avtomatik keçir.
+- **Yenidən qoşulma** → 8 cəhd, brokerlər arasında rotasiya (bir node ölü olsa da oyun davam edir).
 
-| Silah | Növ | Zərər | Mərmi |
-|---|---|---|---|
-| Paslı qazma | yaxın | 2 | ∞ |
-| Ağır loma | yaxın | 2 | ∞ |
-| Tikanlı gürz | yaxın | 3 | ∞ |
-| Kəşfiyyatçı palası | yaxın | 3 | ∞ |
-| Köhnə arbalet | məsafə | 4 | Ox |
-| Vintaj revolver | məsafə | 5 | Güllə |
-| İki lüləli tüfəng | məsafə (5 güllə) | 2×5 | Patron |
-| Fişəng atan | məsafə + partlayış | 3 | Fişəng |
-| Əl tüfəngi | məsafə | 7 | Güllə |
+### Can sistemi (ürək əvəzinə bar)
+- Ürək yoxdur — **bir ədəd can barı**: `0–100`, üzərində `67 / 100` yazısı.
+- Rəng faizə görə dəyişir: yaşıl → sarı → qırmızı; bar 4 hissəyə bölünüb.
+- Zərər balansı: adi canlı **13**, nəhəng **22**, tikan tələsi **11** xal.
+  Zərərdən sonra **1.15 s toxunulmazlıq** var — oyunçu "bir anda" ölmür.
+- Müalicə: iksir **+30**, ziyarətgah **+45**, sandıq **+30**.
 
-- `Space` — vur / at (basılı saxlayanda avtomatik), `Q` və ya `1-5` — silah dəyiş.
-- Mərmi dəstləri və silah sandıqları xəritədə tapılır; eyni silah təkrar tapılsa mərmiyə çevrilir.
-- Yaxın döyüş qutusu/qabları da sındırır (qızıl düşür).
+### Tələlər (ədalətli yerləşdirmə)
+- Tələ yalnız **keçilməli olmayan** xanalara qoyulur.
+- `cellIsChokepoint()` yoxlayır: həmin xananı divar kimi bağlasaq, qonşu xanalar bir-birindən
+  ayrılırsa — orada tələ olmur. Ölü küclər (`open === 1`) də istisnadır.
+- Girişdən ilk 2 addımda tələ qoyulmur.
+- Özünütest sübut edir: **bütün tələlər çıxarılsa da xəritənin bütün gedişli xanaları əlçatan qalır**.
 
-### Vizual keyfiyyət (yenidən quruldu)
-- **Aydın material iyerarxiyası**: isti, fənərlə işıqlanmış döşəmə ↔ soyuq, tünd daş divar üstü.
-  Divarlar artıq döşəmə ilə qarışmır.
-- **Bərk (opak) hörgü divarları**: kərpic kursları və şaquli birləşmələr çəkilir, atlasın yumşaq
-  alfası divarı şəffaf etmir. 4 fərqli divar üstü tonu → qonşu bloklar bir-birinə yapışmır.
-- Divar üstlərinin lampaya baxan kənarları işıqlanır — "divarın təpəsi" oxunur.
-- **Okklyuziya yumşaldıldı**: yalnız oyunçunu həqiqətən örtən blok şəffaflaşır (əvvəl bütün otaq şüşə kimi idi).
-- Tündlük heç vaxt tam qara deyil — zindan həmişə oxunur.
+### Divarlar
+- Divarlar **heç vaxt şəffaf deyil** — nə öndə, nə arxada. `wallOccludes()` həmişə `false`.
+- Oyunçunu örtən blok da tam opak qalır; oyunçunun yerini divarın üstündə **kiçik ox işarəsi**
+  göstərir (divardan keçib görünmür).
+- Divar üstlərinin işıqlanan kənarı və bərk kərpic hörgü saxlanılıb.
 
-### Atmosfer
-- **Statik arxa fon**: yavaş üzən duman qatları + məsafədə soyuq/isti işıq ləkələri (soft, atmosferik).
-- Brazyer və məşəllər real işıq hovuzları yaradır, alov titrəyir.
-- Fənər konusu 3 qat (halo + əsas şüa + isti nüvə), linza parıltısı, havada toz zərrələri.
-- Güllə izləri, atəş alovları, partlayışlar və qığılcımlar yeni silah atlasından.
+### Səhra (Battle Royale) rejimi
+- **45×45 xana** açıq səhra — qayalıq kənar, dağılmış divar qalıqları, dağılmış su kəməri,
+  palma/qaya dekorasiyası, gün işığı (fənər konusu və qaranlıq yoxdur, yumşaq bulud kölgələri var).
+- **10 başlanğıc nöqtəsi**: hər oyunçu ortaq mərkəzdən fərqli radiusda doğulur (hamı bir yerdə yox).
+- **Loot**: 16 sandıq (11-i silah), 18 mərmi dəstəsi, 12 iksir, 6 batareya.
+- **Sürü dalğaları**: ilk dalğa 40 saniyədən sonra, sonra hər ~34 saniyədə bir; hər dalğa daha çox
+  və daha güclü canlı gətirir (2-dən 9-a qədər, HP və sürət artır).
+- **PvP**: yaxın döyüş və güllə digər oyunçuları vurur; zərər qurbanın öz tərəfində tətbiq olunur
+  (hər kəs öz canına sahibdir).
+- **Qazanma**: onlayn — son sağ qalan; məşq — 6 dalğanı təmizləmək.
+- **HUD**: `Sağ qalan: N / M` nişanı, dalğa elanları banneri.
 
-### Naviqasiya və UX
-- **Mini xəritə** (sağ aşağı) — kəşf etdiyiniz dəhlizlər, çıxış, komanda yoldaşları.
-- **Silah paneli** (aşağı mərkəz) — ikonlar, mərmi sayğacı, aktiv slot vurğusu.
-- **Komanda siyahısı** (solda) — ad, rəng, can.
-- **Hadisə lenti** (sağda) — kim qoşuldu, açar tapıldı, kim yaralandı.
-- **Şəbəkə nişanı** — Onlayn / Qoşulur / Bərpa / Xəta.
-- Kompas: açar tapıldıqda çıxışın istiqaməti və məsafəsi.
-
-### Oyun mexanikaları (köhnə mexanika qorunub)
-- Sonsuz avtomatik labirint generasiyası (recursive backtracker + otaqlar + əlavə qapılar).
-- **Üç düşmən arxetipi**: izləyici (BFS təqib, yalnız xətti görəndə), qoxu alan (divar arxasından
-  hiss edir, qısa radius), hücumçu (düz xəttdə windup → 6 hücrə şarj → divara çırpılıb rest).
-- Fənər şüası düşmənləri qorxudur (charger istisna), batareya azaldıqca işıq radiusu kiçilir.
-- Ədalətli döyüş: düşmən oyunçunun hücrəsinə girmir, yalnız qarşıdan vurur, 3 s soyutma, 2 s toxunulmazlıq.
-- Tikan tələləri, bonus sandıqlar (qızıl/batareya/can/mərmi).
-- Web Audio ilə prosedural səslər (atəş, tüfəng, partlayış, açar, sikkə, zərbə, tələ).
+### Digər
+- Sonsuz labirint generasiyası (recursive backtracker + otaqlar + əlavə qapılar).
+- 3 düşmən arxetipi (izləyici, qoxu alan, hücumçu) + elite nəhəng.
+- 9 silah, mərmi növləri, partlayış, kombo seriyası, ziyarətgahlar.
+- Mini xəritə, silah paneli, hadisə lenti, kompas (labirintdə).
+- Web Audio ilə prosedural səslər.
+- Mobil üçün D-pad + atəş/silah düymələri.
 
 ## İdarəetmə
 | Hərəkət | Düymələr |
 |---|---|
-| Hərəkət | `W A S D` / oxlar (kiril дəstəklənir) |
+| Hərəkət | `W A S D` / oxlar |
 | Vur / at | `Space` (basılı saxla = avtomatik) |
-| Sandıq aç | `E` / `Enter` |
+| Sandıq aç / ziyarətgah | `E` / `Enter` |
 | Silah dəyiş | `Q` və ya `1`–`5` |
 | Səs | `M` |
 | Fasilə | `Esc` |
-| Mərhələni yenidən | `R` |
-
-Mobil: ekran D-pad + atəş/silah düymələri (yalnız toxunma cihazlarında görünür).
+| Bölməni yenidən | `R` |
 
 ## Fayl strukturu
 ```
-index.html          # bütün ekranlar: lobbi / oyun / fasilə / keçid / oyun sonu
-styles.css          # UI, HUD, silah paneli, komanda, lent, lobbi, responsiv
-net.js              # Supabase Realtime qatı (otaq, presence, broadcast, snapshot)
-game.js             # izometrik render, işıq, labirint, silahlar, düşmən AI, audio
+index.html          # bütün ekranlar: lobbi / oyun / fasilə / nəticə
+styles.css          # UI, HUD, can barı, silah paneli, lobbi, açıq otaqlar
+net.js              # MQTT-over-WebSocket qatı (otaq, presence, elan, snapshot)
+game.js             # izometrik render, işıq, labirint, arena, silahlar, AI, audio
 assets/tiles.png    # döşəmə + divar + qapılar (128px hücrə)
-assets/nature.png   # YENİ: ağac, qaya, kristal, totem, məbəd qalıqları (97 sprite, 8x13, 128px)
-assets/nature.json  # nature atlasının hücrə koordinatları
-assets/ground.png   # YENİ: meşə torpağı, mamır, çiçək, su — tam izometrik romblar (17, 6x3, 128px)
-assets/ground.json  # ground atlasının koordinatları
-assets/weapons.png  # silah, mərmi, atəş alovu, partlayış sprite-ları (9x4, 128px)
-assets/weapons.json # silah atlasının hücrə koordinatları
-assets/items.png    # açar, sandıq, batareya, iksir, kompas, sikkə
-assets/props.png    # dekor (barrel, brazyer, məşəl, sütun, ...)
+assets/nature.png   # ağac, qaya, kristal, totem, məbəd qalıqları
+assets/ground.png   # torpaq, mamır, qum, su — tam izometrik romblar
+assets/weapons.png  # silah, mərmi, atəş, partlayış
+assets/items.png    # açar, sandıq, batareya, iksir, sikkə
+assets/props.png    # dekor (barrel, brazyer, məşəl, sütun)
 assets/traps.png    # tikan / quyu / qaz tələləri
-assets/player.png   # 4 istiqamət x 6 kadr
-assets/monsters.png # qara quş: idle/chase/attack/death x 4 kadr
+assets/player.png   # 4 istiqamət × 6 kadr
+assets/monsters.png # canlılar: idle/chase/attack/death × 4 kadr
 assets/ui.png       # HUD ikonları
 ```
 
-## Supabase qurulumu
-Oyun `net.js` içində Supabase layihə URL-i və **public anon** açarını istifadə edir.
-Realtime kanal adı: `ember:<OTAQQODU>`. Əlavə cədvəl, RLS siyasəti və ya edge function tələb olunmur —
-hər şey Realtime `broadcast` + `presence` üzərində qurulub, yəni **statik hostinqə tam uyğundur**.
+## URL-lər
+- **Repo**: https://github.com/nihadslimov8-jpg/the
+- **Hostinq**: istənilən statik host (Render / GitHub Pages / Netlify / Cloudflare Pages)
 
-> **Qeyd**: Supabase-in `sb_publishable_...` açarı bu layihədə 401 qaytarır; onun əvəzinə
-> anon JWT açarı istifadə olunur. `service_role` açarı koda daxil edilmir.
-
-
-## Son düzəlişlər (2026-12-12, ikinci tur)
-- **Multiplayer xəritə fərqi düzəldildi.** Əvvəl otaq toxumu yalnız otaq yaradan tərəfdə
-  qurulurdu, ona görə qoşulan oyunçu başqa labirint görürdü. İndi xəritə otaq kodundan
-  deterministik yaradılır, yəni hər kəs eyni xəritədədir.
-- **Solo / ko-op axını ayrıldı.** Kodla qoşulanda və ya otaq yaradanda lobbidə böyük
-  **OYNA** düyməsi çıxır. **TƏK OYNA** basılanda oyun otaqdan tam çıxır və həmişə təzə
-  təsadüfi xəritə ilə başlayır (əvvəl səhvən multiplayer xəritəsini götürürdü).
-- **Host mərhələsi qoşulanlara ötürülür.** Qoşulan oyunçu host-un hazırkı mərhələsinə düşür.
-- **Sürət artırıldı.** Bir addım 195 ms-dən 132 ms-ə düşdü, hərəkət daha canlı və
-  realistik görünür (yumşaq təkan + ayaq addımı taqqıltısı), düymə basılı saxlananda
-  dayanma hissi yoxdur.
-- **Döyüş rahatlaşdırıldı.** Bütün silahların zərəri və atəş tezliyi yenidən tarazlandı,
-  canavarları öldürmək indi daha rahatdır.
-- **Performans.** Hər kadrda yaradılan onlarla radial gradient keşlənmiş glow sprite-lərlə
-  əvəz olundu (torch, sandıq, tələ, düşmən gözləri, işıq keçidləri), bu da FPS-i sabitləşdirir.
-
-## Son düzəlişlər (2026-12-12, üçüncü tur)
-
-### Oyunçunun şikayətləri üzrə düzəlişlər
-- **Sürət azaldıldı.** Bir addım 132 ms → **186 ms**. Hərəkət artıq qaçış deyil, ölçülü
-  addımdır; düşmənləri nişan almaq və fənəri çevirmək mümkün olur.
-- **Canavarları vurmaq problemi həll edildi (əsas xəta).** Əvvəl yaxın döyüş yalnız
-  *dəqiq grid hücrəsinə* baxırdı — canavar oyunçunun üstünə girdikdə (`d === 0`) ona
-  heç vaxt zərbə düşmürdü, oyunçu isə ölürdü. İndi:
-  - Zərbə **real məsafə ilə** (arm's length radius = silahın `reach` dəyəri) hesablanır,
-    üst-üstə düşən xücrə də daxil olmaqla.
-  - `MELEE_ARC` sayəsində yalnız **qarşındakı** canlılar vurulur (arxadan pulsuz zərbə yox).
-  - Zərbə dəyəndə canavar **`stagger`** vəziyyətinə düşür (~210 ms) — səni dişləməzdən
-    əvvəl bir zərbəlik pəncərə yaranır, iki sprite üst-üstə yığılmır.
-- **Düşmən balansı.** Canavar addımları yavaşladı (stalker 265→300 ms, prowler 300→340,
-  charger 320→355), hücum **cooldown-u 3000→3400–4300 ms**, hücumdan sonra istirahət
-  1400→1500–2100 ms. Üstünə gələn canavar birbaşa öldürmür, `strike` wind-up (420 ms) edir.
-- **Xəritənin kənarları artıq qara deyil.** Gecə ambienti `#2f3a4d` → `#4b5a70`, kənar
-  falloff `0.62` → `0.34` və radius 2× böyüdüldü, vinyet `0.78` → `0.42`. Fon qradiyenti də
-  işıqlandı. Bütün xəritə oxunur qalır.
-
-### Yeni assetlər (istifadəçinin verdiyi 4 vərəq)
-- `assets/nature.png` + `nature.json` — **97 sprite**: ağaclar (yaşıl/payız/quru), kötüklər,
-  mamırlı qayalar, cığır daşları, zanbaqlar, işıqlı göbələklər, kristallar, fənər dirəkləri,
-  totemlər, rune daşları, obelisklər, məbəd qalıqları, tağlar, sütunlar.
-- `assets/ground.png` + `ground.json` — **17 tam izometrik romb**: ot, mamır, yarpaq, torpaq,
-  çiçək xalçaları, daş döşəmə, zümrüd su, işıqlı mamır.
-- `game.js`-də `N` / `G` cədvəlləri və `buildTextures()` içində `TEX.ground` /
-  `TEX.groundDecor` bişirilməsi (multiply + lift ilə zindan palitrasına uyğunlaşdırılıb).
-
-### Daha maraqlı oyun (yeni mexanikalar)
-- **Meşə kənarı**: xəritənin ətrafında 4 hücrə enində canlı meşə zolağı — ot, mamır,
-  çiçəklər, ağaclar, qayalar, işıqlı göbələklər. Kənar hücrələr dumana qarışır, sərt kəsim yoxdur.
-- **Ziyarətgahlar (`E`)**: qızılla üç növ — *Sağlamlıq* (+2 can, 30 qızıl), *Enerji*
-  (+60% batareya, 25), *Qüdrət* (+1 zərər, mərhələ sonuna qədər, 45). Ko-opda ortaqdır.
-- **Nəhəng canlılar**: 2-ci mərhələdən bir *elite* — 2× can, geniş görmə, öz glow-u və
-  "NƏHƏNG" etiketi; öləndə 34 qızıl + qızıl tulu düşür.
-- **Seriya (combo)**: 5.2 saniyə içində ardıcıl öldürmələr; 3-də bildiriş, 6-da +1 zərər.
-- Qızıl tulu düşməsi (30%), elite-də həmişə.
-
-## İdeyalar
-Oyunda nə etmək olar, oyunçunu necə saxlamaq olar: bax **IDEAS.md**.
+## Sınaq
+Brauzerdə daxili özünütest:
+```
+?debug=1&selftest=1     # xəritə bütövlüyü, tələ ədaləti, arena quruluşu, dalğa spawn
+?autostart=solo         # birbaşa labirintə
+?autostart=arena        # birbaşa səhraya
+?wavems=6000            # dalğa vaxtını qısalt (sınaq üçün)
+```
 
 ## Deploy
-- **Platform**: istənilən statik host (Render Static Site / GitHub Pages / Netlify)
-- `render.yaml` infrastructure-as-code faylı əlavə olunub.
+- **Platform**: statik host (Render Static Site / GitHub Pages / Netlify)
+- `render.yaml` infrastructure-as-code faylı var.
 - Render: **New → Static Site**, Publish Directory `.`, build command boş.
 - **Status**: ✅ Hazır
-- **Son yenilənmə**: 2026-12-12 — ko-op multiplayer, silah sistemi, vizual/atmosfer yenilənməsi
+
+## Son düzəlişlər (2026-12-12)
+- **Multiplayer tamamilə yenidən quruldu.** Əvvəlki Supabase açarı ölü idi (`401 Invalid API key`),
+  ona görə otaq kodu yaranmır, qoşulmaq alınmırdı. İndi rabitə **MQTT 3.1.1 over WebSocket**
+  ilə publik brokerlər üzərində işləyir (EMQX → HiveMQ → Mosquitto rotasiyası).
+  Real brokerlə test edildi: otaq yaratma, qoşulma, presence, hadisə və açıq otaq elanı işləyir.
+- **Otaq kodu görünmürdü** — kod yalnız "yarat" panelində idi, otaq açılanda panel gizlədilirdi.
+  İndi canlı otaq panelində böyük kod + kopyalama düyməsi var.
+- **Açıq otaqlar siyahısı** və **2–10 oyunçu seçimi** əlavə olundu.
+- **Host BAŞLA basanda hamı birlikdə başlayır** (`start` hadisəsi, təkrar göndərilir).
+- **Ürəklər → can barı**, HP 3 → 100, zərər yenidən tarazlandı, toxunulmazlıq pəncərəsi.
+- **Tələlər məcburi keçidlərdə qurulmur** (chokepoint analizi + özünütest).
+- **Divarlar tam opak** (ön/arxa), oyunçu üçün divar üstündə ox işarəsi.
+- **Yeni səhra / Battle Royale rejimi**: 45×45 xəritə, 10 spawn, loot, sürü dalğaları, PvP,
+  son sağ qalan qazanır; məşq rejimi 6 dalğa.
+- **Mətnlər yenidən yazıldı** — giriş ekranı, düymələr və qaydalar sırf oyun dilindədir.
 
 ## Hələ edilməyib / növbəti addımlar
-- Səsli chat (Supabase-dən kənar xidmət lazımdır).
-- Otaq siyahısı / qlobal lobbi (cədvəl + RLS tələb edər).
-- Replay / statistika saxlanması (D1 və ya Supabase table).
-- Düşmənlərin kliyentdə tam proqnozu (hazırda host snapshot-u ilə hamarlanır).
+- Səsli chat.
+- Qalıcı statistika / lider cədvəli.
+- Səhrada daralan dairə (BR klassikası) — hazırda sürü dalğaları temp yaradır.
+- Replay.

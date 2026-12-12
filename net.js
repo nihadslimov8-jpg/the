@@ -1,30 +1,44 @@
 /* ============================================================
-   EMBER LABYRINTH - multiplayer link (Supabase Realtime)
+   Network layer for the game.
    ------------------------------------------------------------
-   Static-hosting friendly: talks the Phoenix/Realtime socket
-   protocol directly, so there is no SDK to download and no
-   backend of our own.  Everything is co-op in one shared
-   session; the room code is the only thing a player needs.
+   Plain static hosting: the browser talks MQTT 3.1.1 over a
+   WebSocket straight to a public broker, so there is no backend
+   of our own and no secret key to leak.
 
-   The key below is the project's PUBLIC anon key.  It is meant
-   to be shipped in a browser bundle.  The service_role / secret
-   key must NEVER appear in this file.
+   Rooms are just topic prefixes:
+       <ns>/r/<ROOMCODE>/pos     player positions
+       <ns>/r/<ROOMCODE>/ev      gameplay events
+       <ns>/r/<ROOMCODE>/snap    host snapshots
+       <ns>/r/<ROOMCODE>/pres    presence heartbeats
+       <ns>/rooms/<ROOMCODE>     retained room advert (open rooms)
+
+   The room code is arbitrary but unique enough: 6 chars out of a
+   32-char alphabet that skips look-alikes (I/O/0/1).
    ============================================================ */
 (function (global) {
   'use strict';
 
-  var SUPABASE_URL = 'https://wpmczqvwuwdtpzzqflss.supabase.co';
-  var SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndwbWN6cXZ3dXdkdHB6enFmbHNzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMTI3MTQsImV4cCI6MjExMjU4ODcxNH0.2z7bDnEqu7hc8F7gb3Jk5QToVLkqN6MnJhQoIKyNRdg';
-
-  var ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I/O/0/1 — easy to read out loud
+  var BROKERS = [
+    'wss://broker.emqx.io:8084/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt',
+    'wss://test.mosquitto.org:8081/mqtt'
+  ];
+  var NS = 'emberlb/v1';
+  var ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   var CODE_LEN = 6;
-  var HEARTBEAT_MS = 25000;
-  var POS_MIN_GAP = 85;      // throttle for position broadcasts
-  var MAX_EV_PER_SEC = 12;   // simple client-side flood guard
-  var RECONNECT_MAX = 6;
+  var KEEPALIVE = 45;
+  var PING_MS = 20000;
+  var PRESENCE_MS = 4000;
+  var PRESENCE_TTL = 16000;
+  var POS_GAP = 85;
+  var MAX_EV_PER_SEC = 14;
+  var RECONNECT_MAX = 8;
+  var ROOM_AD_MS = 9000;
+  var ROOM_TTL = 32000;
 
   var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
 
+  // ---------------------------------------------------------------- helpers
   function randInt(n) {
     if (global.crypto && global.crypto.getRandomValues) {
       var a = new Uint32Array(1);
@@ -33,42 +47,125 @@
     }
     return Math.floor(Math.random() * n);
   }
-
   function makeCode() {
     var out = '';
     for (var i = 0; i < CODE_LEN; i++) out += ALPHABET[randInt(ALPHABET.length)];
     return out;
   }
-
   function makeId() {
     var s = '';
     for (var i = 0; i < 4; i++) s += randInt(0x10000).toString(16).padStart(2, '0');
     return s;
   }
-
   function normalizeCode(raw) {
     return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
   }
-
   function nowMs() { return (global.performance && performance.now) ? performance.now() : Date.now(); }
+  function enc(s) {
+    var str = String(s);
+    var bytes = [];
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return new Uint8Array(bytes);
+  }
+  function dec(bytes) {
+    var s = '';
+    for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
+  }
 
-  var listeners = {
-    status: [], roster: [], pos: [], ev: [], snap: [], error: []
-  };
+  // ---------------------------------------------------------------- mqtt codec
+  function encStr(s) {
+    var b = enc(s);
+    var out = new Uint8Array(2 + b.length);
+    out[0] = b.length >> 8; out[1] = b.length & 255;
+    out.set(b, 2);
+    return out;
+  }
+  function encVarLen(n) {
+    var out = [];
+    do {
+      var d = n % 128;
+      n = Math.floor(n / 128);
+      if (n > 0) d |= 128;
+      out.push(d);
+    } while (n > 0);
+    return out;
+  }
+  function concat(list) {
+    var len = 0, i;
+    for (i = 0; i < list.length; i++) len += list[i].length;
+    var out = new Uint8Array(len), off = 0;
+    for (i = 0; i < list.length; i++) { out.set(list[i], off); off += list[i].length; }
+    return out;
+  }
+  function mkPacket(type, flags, body) {
+    var head = [(type << 4) | flags];
+    var l = encVarLen(body.length);
+    for (var i = 0; i < l.length; i++) head.push(l[i]);
+    return concat([new Uint8Array(head), body]);
+  }
+  function connectPacket(clientId) {
+    return mkPacket(1, 0, concat([
+      encStr('MQTT'), new Uint8Array([4, 0x02, KEEPALIVE >> 8, KEEPALIVE & 255]), encStr(clientId)
+    ]));
+  }
+  function subscribePacket(pid, filter) {
+    return mkPacket(8, 2, concat([
+      new Uint8Array([pid >> 8, pid & 255]), encStr(filter), new Uint8Array([0])
+    ]));
+  }
+  function unsubscribePacket(pid, filter) {
+    return mkPacket(10, 2, concat([
+      new Uint8Array([pid >> 8, pid & 255]), encStr(filter)
+    ]));
+  }
+  function publishPacket(topic, payload, retain) {
+    return mkPacket(3, retain ? 1 : 0, concat([encStr(topic), payload]));
+  }
+  function pingPacket() { return mkPacket(12, 0, new Uint8Array(0)); }
+
+  // Pulls complete control packets out of a rolling byte buffer.
+  function decodePackets(buf) {
+    var out = [], off = 0;
+    while (off + 2 <= buf.length) {
+      var type = buf[off] >> 4;
+      var flags = buf[off] & 15;
+      var mult = 1, len = 0, i = off + 1, byte, guard = 0;
+      do {
+        if (i >= buf.length) return { packets: out, rest: buf.subarray(off) };
+        byte = buf[i++];
+        len += (byte & 127) * mult;
+        mult *= 128;
+      } while ((byte & 128) && guard++ < 4);
+      if (i + len > buf.length) return { packets: out, rest: buf.subarray(off) };
+      out.push({ type: type, flags: flags, body: buf.subarray(i, i + len) });
+      off = i + len;
+    }
+    return { packets: out, rest: buf.subarray(off) };
+  }
+
+  var listeners = { status: [], roster: [], pos: [], ev: [], snap: [], rooms: [], error: [] };
 
   var Net = {
     supported: typeof global.WebSocket === 'function',
-    status: 'offline',      // offline | connecting | online | reconnecting | error
+    status: 'offline',        // offline | connecting | online | reconnecting | error
     roomCode: null,
+    roomMode: 'coop',
+    roomCap: 4,
     selfId: makeId(),
     name: 'Oyunçu',
     colorIdx: 0,
     profile: null,
-    players: {},            // id -> { id, name, color, hp, level, weapon, ts }
+    players: {},
     hostId: null,
-    session: { seed: 0, level: 1, version: 0 },
     latency: 0,
     lastError: null,
+    openRooms: {},
 
     on: function (type, fn) {
       if (listeners[type] && typeof fn === 'function') listeners[type].push(fn);
@@ -77,291 +174,429 @@
     emit: function (type, payload) {
       var arr = listeners[type] || [];
       for (var i = 0; i < arr.length; i++) {
-        try { arr[i](payload); } catch (e) { /* a bad listener must not break the link */ }
+        try { arr[i](payload); } catch (e) { /* one bad listener must not break the link */ }
       }
     },
 
-    /* ---------------------------------------------------------- internals */
+    /* ------------------------------------------------------------ internals */
     _ws: null,
-    _ref: 0,
+    _buf: new Uint8Array(0),
+    _pid: 0,
     _joined: false,
-    _hbTimer: null,
-    _reconnectTimer: null,
-    _attempts: 0,
     _wantOpen: false,
+    _attempts: 0,
+    _brokerIdx: 0,
+    _pingTimer: null,
+    _presTimer: null,
+    _adTimer: null,
+    _sweepTimer: null,
+    _reconnectTimer: null,
     _lastPosAt: 0,
     _lastPosKey: '',
     _evWindow: [],
-    _topic: null,
+    _roomTopic: null,
+    _roomsTopic: null,
+    _watchingRooms: false,
+    _joinWaiter: null,
 
-    _ref_inc: function () { this._ref = (this._ref + 1) % 100000; return String(this._ref || 1); },
+    _nextPid: function () {
+      this._pid = (this._pid + 1) % 60000;
+      if (!this._pid) this._pid = 1;
+      return this._pid;
+    },
 
     _setStatus: function (s, info) {
       this.status = s;
       this.emit('status', { status: s, info: info || null });
     },
 
-    _socketUrl: function () {
-      var base = SUPABASE_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return base + '/realtime/v1/websocket?apikey=' + encodeURIComponent(SUPABASE_ANON) + '&vsn=1.0.0';
+    _url: function () {
+      return BROKERS[this._brokerIdx % BROKERS.length];
     },
 
-    _send: function (msg) {
-      if (!this._ws || this._ws.readyState !== 1) return false;
-      try { this._ws.send(JSON.stringify(msg)); return true; }
-      catch (e) { return false; }
+    _send: function (bytes) {
+      var ws = this._ws;
+      if (!ws || ws.readyState !== 1) return false;
+      try { ws.send(bytes); return true; } catch (e) { return false; }
     },
 
     _open: function () {
       var self = this;
-      if (!this.supported) { this._setStatus('error', 'WebSocket dəstəklənmir'); return; }
-      if (this._ws) { try { this._ws.close(); } catch (e) {} }
-
+      if (!this.supported) { this._setStatus('error', 'Bu brauzer WebSocket dəstəkləmir'); return; }
+      this._closeSocket();
+      this._buf = new Uint8Array(0);
       this._setStatus(this._attempts ? 'reconnecting' : 'connecting');
+
       var ws;
-      try { ws = new WebSocket(this._socketUrl()); }
-      catch (e) { this._setStatus('error', 'Bağlantı qurulmadı'); return; }
+      try { ws = new WebSocket(this._url(), 'mqtt'); }
+      catch (e) {
+        try { ws = new WebSocket(this._url()); } catch (e2) { this._setStatus('error', 'Şəbəkəyə qoşulmaq alınmadı'); return; }
+      }
       this._ws = ws;
+      ws.binaryType = 'arraybuffer';
+
+      var watchdog = setTimeout(function () {
+        if (self._joined || self._ws !== ws) return;
+        self.lastError = 'Server cavab vermədi';
+        try { ws.close(); } catch (e) {}
+      }, 9000);
 
       ws.onopen = function () {
-        self._attempts = 0;
-        self._joinChannel();
-        self._startHeartbeat();
+        self.lastError = null;
+        self._send(connectPacket('emb_' + self.selfId + '_' + randInt(9999)));
       };
-      ws.onmessage = function (ev) { self._onMessage(ev.data); };
+      ws.onmessage = function (ev) {
+        var raw = ev.data;
+        if (typeof raw === 'string') return;
+        var bytes = new Uint8Array(raw);
+        var joined = new Uint8Array(self._buf.length + bytes.length);
+        joined.set(self._buf, 0);
+        joined.set(bytes, self._buf.length);
+        var res = decodePackets(joined);
+        self._buf = res.rest;
+        for (var i = 0; i < res.packets.length; i++) self._onPacket(res.packets[i], watchdog);
+      };
       ws.onerror = function () { self.lastError = 'Şəbəkə xətası'; };
       ws.onclose = function () {
-        self._stopHeartbeat();
+        clearTimeout(watchdog);
+        if (self._ws !== ws) return;
+        self._ws = null;
+        self._stopTimers();
         self._joined = false;
         if (!self._wantOpen) { self._setStatus('offline'); return; }
-        if (self._attempts >= RECONNECT_MAX) {
-          self._setStatus('error', 'Otağa qoşulmaq mümkün olmadı');
+        self._attempts++;
+        if (self._attempts > RECONNECT_MAX) {
+          self._setStatus('error', self.lastError || 'Bağlantı kəsildi');
           self._wantOpen = false;
+          self._failJoin(new Error(self.lastError || 'Bağlantı qurulmadı'));
           return;
         }
-        self._attempts++;
+        // rotate brokers so a single dead node cannot block us
+        if (self._attempts % 2 === 0) self._brokerIdx++;
         self._setStatus('reconnecting');
         clearTimeout(self._reconnectTimer);
-        self._reconnectTimer = setTimeout(function () { self._open(); }, Math.min(1200 * self._attempts, 6000));
+        self._reconnectTimer = setTimeout(function () { self._open(); }, Math.min(900 * self._attempts, 5000));
       };
     },
 
-    _joinChannel: function () {
-      var payload = {
-        config: {
-          broadcast: { self: false, ack: false },
-          presence: { key: this.selfId },
-          postgres_changes: [],
-          private: false
-        },
-        access_token: SUPABASE_ANON
-      };
-      this._send({ topic: this._topic, event: 'phx_join', payload: payload, ref: this._ref_inc() });
+    _closeSocket: function () {
+      if (this._ws) {
+        try { this._ws.close(); } catch (e) {}
+        this._ws = null;
+      }
     },
 
-    _startHeartbeat: function () {
-      var self = this;
-      this._stopHeartbeat();
-      this._hbTimer = setInterval(function () {
-        self._send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: self._ref_inc() });
-      }, HEARTBEAT_MS);
+    _failJoin: function (err) {
+      var w = this._joinWaiter;
+      if (!w) return;
+      this._joinWaiter = null;
+      clearTimeout(w.timer);
+      w.reject(err);
     },
-    _stopHeartbeat: function () { if (this._hbTimer) { clearInterval(this._hbTimer); this._hbTimer = null; } },
 
-    _onMessage: function (raw) {
-      var msg;
-      try { msg = JSON.parse(raw); } catch (e) { return; }
-      var ev = msg.event;
-      var p = msg.payload || {};
-
-      if (ev === 'phx_reply') {
-        if (p.status === 'ok' && !this._joined) {
+    _onPacket: function (p, watchdog) {
+      var i, t = p.type;
+      if (t === 2) {                              // CONNACK
+        var rc = p.body.length > 1 ? p.body[1] : 0;
+        if (rc !== 0) {
+          this.lastError = 'Broker rədd etdi (' + rc + ')';
+          this._brokerIdx++;
+          try { this._ws.close(); } catch (e) {}
+          return;
+        }
+        this._attempts = 0;
+        this._startTimers();
+        this._subscribeAll();
+        return;
+      }
+      if (t === 9) {                              // SUBACK
+        if (!this._joined) {
           this._joined = true;
+          clearTimeout(watchdog);
           this._setStatus('online');
-          this._trackPresence();
-        } else if (p.status === 'error') {
-          this.lastError = (p.response && p.response.reason) || 'kanal xətası';
-          this._setStatus('error', this.lastError);
+          this._announcePresence();
+          this._advertiseRoom();
+          var w = this._joinWaiter;
+          if (w) {
+            this._joinWaiter = null;
+            clearTimeout(w.timer);
+            w.resolve(this.roomCode);
+          }
         }
         return;
       }
-      if (ev === 'phx_error' || ev === 'phx_close') {
-        this._joined = false;
+      if (t === 3) {                              // PUBLISH
+        var off = 0;
+        var tl = (p.body[0] << 8) | p.body[1];
+        off = 2;
+        var topic = dec(p.body.subarray(off, off + tl));
+        off += tl;
+        var qos = (p.flags >> 1) & 3;
+        if (qos > 0) off += 2;
+        var payload = p.body.subarray(off);
+        this._onPublish(topic, payload);
         return;
       }
-      if (ev === 'presence_state') { this._applyPresenceState(p); return; }
-      if (ev === 'presence_diff') { this._applyPresenceDiff(p); return; }
-      if (ev === 'broadcast') { this._onBroadcast(p); return; }
+      if (t === 13) return;                        // PINGRESP
+      if (t === 14) {                              // DISCONNECT by broker
+        try { this._ws.close(); } catch (e) {}
+      }
     },
 
-    _applyPresenceState: function (state) {
-      var next = {};
-      Object.keys(state || {}).forEach(function (key) {
-        var metas = state[key] && state[key].metas;
-        if (metas && metas.length) {
-          var m = metas[metas.length - 1];
-          next[key] = m;
+    _startTimers: function () {
+      var self = this;
+      this._stopTimers();
+      this._pingTimer = setInterval(function () { self._send(pingPacket()); }, PING_MS);
+      this._presTimer = setInterval(function () {
+        self._announcePresence();
+        self._prunePlayers();
+      }, PRESENCE_MS);
+      this._adTimer = setInterval(function () { self._advertiseRoom(); }, ROOM_AD_MS);
+    },
+
+    _stopTimers: function () {
+      if (this._pingTimer) { clearInterval(this._pingTimer); this._pingTimer = null; }
+      if (this._presTimer) { clearInterval(this._presTimer); this._presTimer = null; }
+      if (this._adTimer) { clearInterval(this._adTimer); this._adTimer = null; }
+    },
+
+    _subscribeAll: function () {
+      if (this._roomTopic) this._send(subscribePacket(this._nextPid(), this._roomTopic + '/#'));
+      if (this._watchingRooms) this._send(subscribePacket(this._nextPid(), NS + '/rooms/+'));
+    },
+
+    _publish: function (suffix, obj, retain) {
+      if (!this.roomCode) return;
+      this._send(publishPacket(NS + '/r/' + this.roomCode + '/' + suffix, enc(JSON.stringify(obj)), !!retain));
+    },
+
+    _onPublish: function (topic, payload) {
+      var text = dec(payload);
+      if (!text) {
+        // an empty retained advert means the room closed
+        if (topic.indexOf(NS + '/rooms/') === 0) {
+          var gone = topic.slice((NS + '/rooms/').length);
+          if (this.openRooms[gone]) {
+            delete this.openRooms[gone];
+            this.emit('rooms', this.roomList());
+          }
         }
-      });
-      var prev = this.players;
-      this.players = {};
-      var self = this;
-      Object.keys(next).forEach(function (k) {
-        var m = next[k];
-        self.players[k] = {
-          id: k, name: m.n || 'Oyunçu', color: m.c || PALETTE[0],
-          hp: typeof m.hp === 'number' ? m.hp : 3,
-          level: m.lv || 1, weapon: m.w || null, x: m.x, y: m.y,
-          ts: m.ts || 0
+        return;
+      }
+      var data;
+      try { data = JSON.parse(text); } catch (e) { return; }
+
+      if (topic.indexOf(NS + '/rooms/') === 0) {
+        var code = topic.slice((NS + '/rooms/').length);
+        if (!data || !data.ts || Date.now() - data.ts > ROOM_TTL) {
+          if (this.openRooms[code]) { delete this.openRooms[code]; this.emit('rooms', this.roomList()); }
+          return;
+        }
+        this.openRooms[code] = {
+          code: code, mode: data.mode === 'br' ? 'br' : 'coop',
+          cap: Math.max(2, Math.min(10, data.cap || 4)),
+          n: Math.max(1, data.n || 1), name: data.name || 'Otaq', ts: data.ts
         };
-      });
-      // announce arrivals we have not seen before
-      Object.keys(this.players).forEach(function (k) {
-        if (!prev[k] && k !== self.selfId) self.emit('roster', { type: 'join', id: k, player: self.players[k] });
-      });
-      Object.keys(prev).forEach(function (k) {
-        if (!next[k] && k !== self.selfId) self.emit('roster', { type: 'leave', id: k });
-      });
-      this._recomputeHost();
-      this.emit('roster', { type: 'sync', players: this.players });
+        this.emit('rooms', this.roomList());
+        return;
+      }
+
+      var prefix = NS + '/r/' + this.roomCode + '/';
+      if (topic.indexOf(prefix) !== 0) return;
+      var kind = topic.slice(prefix.length);
+      if (kind === 'pos') { this._onPeerPresence(data, true); this.emit('pos', data); }
+      else if (kind === 'ev') {
+        if (data && data.t === 'req') this.emit('ev', { t: 'req', i: data.i });
+        else this.emit('ev', data);
+      } else if (kind === 'snap') this.emit('snap', data);
+      else if (kind === 'pres') this._onPeerPresence(data, false);
     },
 
-    _applyPresenceDiff: function (diff) {
-      var self = this;
-      var joins = diff.joins || {}, leaves = diff.leaves || {};
-      Object.keys(leaves).forEach(function (k) {
-        if (k === self.selfId) return;
-        delete self.players[k];
-        self.emit('roster', { type: 'leave', id: k });
-      });
-      Object.keys(joins).forEach(function (k) {
-        var metas = joins[k].metas || [];
-        if (!metas.length) return;
-        var m = metas[metas.length - 1];
-        var isNew = !self.players[k];
-        self.players[k] = {
-          id: k, name: m.n || 'Oyunçu', color: m.c || PALETTE[0],
-          hp: typeof m.hp === 'number' ? m.hp : 3,
-          level: m.lv || 1, weapon: m.w || null, x: m.x, y: m.y,
-          ts: m.ts || 0
-        };
-        if (isNew && k !== self.selfId) self.emit('roster', { type: 'join', id: k, player: self.players[k] });
-      });
-      this._recomputeHost();
-      if (Object.keys(joins).length || Object.keys(leaves).length) {
+    _onPeerPresence: function (d, moving) {
+      if (!d || !d.i || d.i === this.selfId) return;
+      var prev = this.players[d.i];
+      var p = prev || { id: d.i, hp: 100, level: 1, x: 0, y: 0 };
+      p.name = d.n || p.name || 'Oyunçu';
+      p.color = d.c || p.color || PALETTE[0];
+      if (typeof d.hp === 'number') p.hp = d.hp;
+      else if (typeof d.h === 'number') p.hp = d.h;
+      if (typeof d.lv === 'number') p.lv = d.lv;
+      p.level = p.lv || 1;
+      p.weapon = d.w || p.weapon;
+      if (d.x != null) { p.x = d.x; p.y = d.y; }
+      p.dead = !!d.dead || (typeof p.hp === 'number' && p.hp <= 0);
+      p.ts = Date.now();
+      this.players[d.i] = p;
+      if (!prev) {
+        this.emit('roster', { type: 'join', id: d.i, player: p });
+        this._recomputeHost();
+        this.emit('roster', { type: 'sync', players: this.players });
+      }
+      if (this._watchingRooms || this._adTimer) this._advertiseRoom();
+    },
+
+    _prunePlayers: function () {
+      var now = Date.now(), changed = false;
+      for (var id in this.players) {
+        if (!Object.prototype.hasOwnProperty.call(this.players, id)) continue;
+        if (now - (this.players[id].ts || 0) > PRESENCE_TTL) {
+          delete this.players[id];
+          this.emit('roster', { type: 'leave', id: id });
+          changed = true;
+        }
+      }
+      if (changed) {
+        this._recomputeHost();
         this.emit('roster', { type: 'sync', players: this.players });
       }
     },
 
     _recomputeHost: function () {
-      // Deterministic on every client: the lexicographically smallest live id hosts.
-      var ids = Object.keys(this.players).sort();
-      var host = ids.length ? ids[0] : null;
+      var ids = Object.keys(this.players).concat([this.selfId]).sort();
+      var host = ids.length ? ids[0] : this.selfId;
       if (host !== this.hostId) {
         this.hostId = host;
         this.emit('roster', { type: 'host', hostId: host, isHost: host === this.selfId });
       }
     },
 
-    _onBroadcast: function (p) {
-      var evName = p.event, data = p.payload;
-      if (evName === 'pos') this.emit('pos', data);
-      else if (evName === 'ev') this.emit('ev', data);
-      else if (evName === 'snap') this.emit('snap', data);
-      else if (evName === 'req') this.emit('ev', { t: 'req', i: data && data.i });
-    },
-
-    _trackPresence: function () {
-      var prof = this.profile || {};
-      this._send({
-        topic: this._topic, event: 'presence',
-        payload: {
-          type: 'presence', event: 'track',
-          payload: {
-            n: prof.name || this.name,
-            c: prof.color || PALETTE[this.colorIdx % PALETTE.length],
-            hp: prof.hp == null ? 3 : prof.hp,
-            lv: prof.level || 1,
-            w: prof.weapon || null,
-            ts: Date.now()
-          }
-        },
-        ref: this._ref_inc()
+    _announcePresence: function () {
+      if (!this._joined) return;
+      var p = this.profile || {};
+      this._publish('pres', {
+        i: this.selfId, n: p.name || this.name, c: p.color || this.selfColor(),
+        hp: p.hp == null ? 100 : p.hp, lv: p.level || 1, w: p.weapon || null,
+        x: p.x, y: p.y, dead: !!p.dead, ts: Date.now()
       });
     },
 
-    /* ---------------------------------------------------------- public api */
-    isHost: function () { return this.hostId === this.selfId; },
-    isOnline: function () { return this.status === 'online' || this.status === 'reconnecting'; },
-    hasPeers: function () { return Object.keys(this.players).length > 1; },
-    peerCount: function () { return Math.max(0, Object.keys(this.players).length - 1); },
-    peerList: function () {
-      var self = this, out = [];
-      Object.keys(this.players).forEach(function (k) {
-        if (k !== self.selfId) out.push(self.players[k]);
-      });
+    _advertiseRoom: function () {
+      if (!this.roomCode) return;
+      if (!this.isHost()) {
+        // only the host keeps the advert alive; its peers keep the count fresh
+        return;
+      }
+      var n = Object.keys(this.players).length + 1;
+      this._send(publishPacket(NS + '/rooms/' + this.roomCode, enc(JSON.stringify({
+        mode: this.roomMode, cap: this.roomCap, n: n,
+        name: (this.profile && this.profile.name) || this.name, ts: Date.now()
+      })), true));
+    },
+
+    _clearAdvert: function () {
+      if (!this.roomCode) return;
+      this._send(publishPacket(NS + '/rooms/' + this.roomCode, new Uint8Array(0), true));
+    },
+
+    roomList: function () {
+      var out = [];
+      var now = Date.now();
+      for (var k in this.openRooms) {
+        if (!Object.prototype.hasOwnProperty.call(this.openRooms, k)) continue;
+        var r = this.openRooms[k];
+        if (now - r.ts > ROOM_TTL) continue;
+        out.push(r);
+      }
+      out.sort(function (a, b) { return b.n - a.n || a.code.localeCompare(b.code); });
       return out;
     },
-    selfColor: function () { return (this.profile && this.profile.color) || PALETTE[0]; },
 
-    joinRoom: function (code, profile) {
+    /* ------------------------------------------------------------ public api */
+    isHost: function () { return this.hostId === this.selfId || !this.hostId; },
+    isOnline: function () { return this.status === 'online' || this.status === 'reconnecting'; },
+    hasPeers: function () { return Object.keys(this.players).length > 0; },
+    peerCount: function () { return Object.keys(this.players).length; },
+    peerList: function () {
+      var self = this, out = [];
+      Object.keys(this.players).forEach(function (k) { out.push(self.players[k]); });
+      return out;
+    },
+    selfColor: function () { return (this.profile && this.profile.color) || PALETTE[this.colorIdx % PALETTE.length]; },
+    playerCount: function () { return Object.keys(this.players).length + 1; },
+    squadCap: function () { return this.roomCap || 8; },
+
+    // Open the socket just to watch adverts: the lobby needs the room list
+    // before the player has joined anything.
+    connectLobby: function () {
+      if (!this.supported) return;
+      if (this.roomCode) return;
+      this._watchingRooms = true;
+      if (this._ws && (this._ws.readyState === 1 || this._ws.readyState === 0)) return;
+      this._attempts = 0;
+      this._wantOpen = true;
+      this._open();
+    },
+
+    watchRooms: function (on) {
+      on = !!on;
+      if (on === this._watchingRooms) return;
+      this._watchingRooms = on;
+      if (!this._ws || this._ws.readyState !== 1) return;
+      if (on) this._send(subscribePacket(this._nextPid(), NS + '/rooms/+'));
+      else this._send(unsubscribePacket(this._nextPid(), NS + '/rooms/+'));
+    },
+
+    joinRoom: function (code, profile, extra) {
       var self = this;
       var room = normalizeCode(code);
       if (room.length !== CODE_LEN) {
         return Promise.reject(new Error('Otaq kodu 6 simvol olmalıdır'));
       }
       this.leave(true);
+      extra = extra || {};
       this.roomCode = room;
-      this._topic = 'realtime:ember:' + room;
+      this.roomMode = extra.mode === 'br' ? 'br' : 'coop';
+      this.roomCap = Math.max(2, Math.min(10, extra.cap || 8));
+      this._roomTopic = NS + '/r/' + room;
       this._attempts = 0;
       this._wantOpen = true;
       this.profile = profile || {};
       this.name = this.profile.name || 'Oyunçu';
-      this.session = { seed: 0, level: 1, version: 0 };
       this.players = {};
       this.hostId = null;
 
       return new Promise(function (resolve, reject) {
-        var settled = false;
-        var off = function () {};
         var timer = setTimeout(function () {
-          if (settled) return;
-          settled = true;
-          reject(new Error(self.lastError || 'Vaxt bitdi, otağa qoşulmadı'));
-        }, 12000);
-
-        off = self.on('status', function (s) {
-          if (settled) return;
-          if (s.status === 'online') {
-            settled = true;
-            clearTimeout(timer);
-            resolve(room);
-          } else if (s.status === 'error') {
-            settled = true;
-            clearTimeout(timer);
-            reject(new Error(s.info || 'Qoşulma xətası'));
+          if (self._joinWaiter === waiter) {
+            self._joinWaiter = null;
+            reject(new Error(self.lastError || 'Server cavab vermədi'));
           }
-        });
-
-        self._open();
+        }, 14000);
+        var waiter = { resolve: resolve, reject: reject, timer: timer };
+        self._joinWaiter = waiter;
+        if (self._ws && self._ws.readyState === 1) {
+          self._subscribeAll();
+          setTimeout(function () {
+            if (self._joinWaiter !== waiter) return;
+            self._joined = true;
+            clearTimeout(timer);
+            self._joinWaiter = null;
+            self._setStatus('online');
+            self._announcePresence();
+            self._advertiseRoom();
+            resolve(room);
+          }, 500);
+        } else {
+          self._open();
+        }
       });
     },
 
-    createRoom: function (profile) {
-      // Retry a few times if the generated code is somehow already in use.
+    createRoom: function (profile, opts) {
+      opts = opts || {};
       var self = this;
+      var ensureUnique = !opts.code;
       var tries = 0;
       function attempt() {
         tries++;
-        var code = makeCode();
-        return self.joinRoom(code, profile).then(function () {
-          // The channel always subscribes, so probe for squatters before we
-          // accept the code: wait a beat and confirm we are alone.
+        var code = opts.code || makeCode();
+        return self.joinRoom(code, profile, { mode: opts.mode, cap: opts.cap }).then(function () {
           return new Promise(function (resolve) {
+            // a short beat to see whether somebody already sits in that room
             setTimeout(function () {
-              if (self.peerCount() === 0 || tries >= 3) resolve(code);
+              if (!ensureUnique || self.peerCount() === 0 || tries >= 4) resolve(code);
               else { self.leave(true); resolve(attempt()); }
-            }, 500);
+            }, 700);
           });
         });
       }
@@ -369,39 +604,38 @@
     },
 
     leave: function (silent) {
+      this._clearAdvert();
       this._wantOpen = false;
       this._joined = false;
-      this._stopHeartbeat();
+      this._failJoin(new Error('Otaqdan çıxıldı'));
+      this._stopTimers();
       clearTimeout(this._reconnectTimer);
-      if (this._ws) {
-        try {
-          if (this.roomCode) {
-            this._send({ topic: this._topic, event: 'presence', payload: { type: 'presence', event: 'untrack' }, ref: this._ref_inc() });
-          }
-          this._ws.close();
-        } catch (e) {}
-      }
-      this._ws = null;
+      this._closeSocket();
+      this._buf = new Uint8Array(0);
       this.players = {};
       this.hostId = null;
       this.roomCode = null;
-      this._topic = null;
+      this._roomTopic = null;
       this._lastPosKey = '';
+      this._brokerIdx = 0;
+      this._attempts = 0;
       if (!silent) this._setStatus('offline');
+    },
+
+    setRoomMode: function (mode, cap) {
+      this.roomMode = mode === 'br' ? 'br' : 'coop';
+      if (cap) this.roomCap = Math.max(2, Math.min(10, cap));
+      this._advertiseRoom();
     },
 
     sendPos: function (data) {
       if (!this._joined) return;
       var t = nowMs();
       var key = data.x + '|' + data.y + '|' + data.d + '|' + data.m;
-      if (t - this._lastPosAt < POS_MIN_GAP && key === this._lastPosKey) return;
+      if (t - this._lastPosAt < POS_GAP && key === this._lastPosKey) return;
       this._lastPosAt = t;
       this._lastPosKey = key;
-      this._send({
-        topic: this._topic, event: 'broadcast',
-        payload: { type: 'broadcast', event: 'pos', payload: data },
-        ref: this._ref_inc()
-      });
+      this._publish('pos', data);
     },
 
     sendEv: function (data) {
@@ -410,36 +644,23 @@
       this._evWindow = this._evWindow.filter(function (x) { return t - x < 1000; });
       if (this._evWindow.length >= MAX_EV_PER_SEC) return;
       this._evWindow.push(t);
-      this._send({
-        topic: this._topic, event: 'broadcast',
-        payload: { type: 'broadcast', event: 'ev', payload: data },
-        ref: this._ref_inc()
-      });
+      this._publish('ev', data);
     },
 
     sendSnap: function (data) {
       if (!this._joined) return;
-      this._send({
-        topic: this._topic, event: 'broadcast',
-        payload: { type: 'broadcast', event: 'snap', payload: data },
-        ref: this._ref_inc()
-      });
+      this._publish('snap', data);
     },
 
     requestSnapshot: function () {
       if (!this._joined) return;
-      this._send({
-        topic: this._topic, event: 'broadcast',
-        payload: { type: 'broadcast', event: 'req', payload: { i: this.selfId } },
-        ref: this._ref_inc()
-      });
+      this._publish('ev', { t: 'req', i: this.selfId });
     },
 
     updatePresence: function (patch) {
-      if (!this._joined) return;
       this.profile = this.profile || {};
       Object.keys(patch || {}).forEach(function (k) { this.profile[k] = patch[k]; }, this);
-      this._trackPresence();
+      if (this._joined) this._announcePresence();
     }
   };
 

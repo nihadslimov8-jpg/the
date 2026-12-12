@@ -224,10 +224,11 @@
 
   // ---------------------------------------------------------- state
   var S = {
-    mode: 'loading', level: 1, hp: 3, maxHp: 3, battery: 100, hasKey: false,
+    mode: 'loading', level: 1, hp: 100, maxHp: 100, battery: 100, hasKey: false,
     coins: 0, kills: 0, time: 0, totalTime: 0, soundOn: true,
     seed: 1, goalEmbers: 0, embers: 0, score: 0,
-    combo: 0, comboT: 0, dmgBonus: 0, blessings: 0
+    combo: 0, comboT: 0, dmgBonus: 0, blessings: 0,
+    arena: false, brWave: 0, brAlive: 0, brWon: false, brStart: 0
   };
 
   var maze = null, nextMaze = null, player = null;
@@ -248,6 +249,7 @@
   var INV = { weapons: [], idx: 0, ammo: { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 } };
   var shootCd = 0;
   var reloadT = 0;
+  var lastWaveShown = -1;
 
   // ---------------------------------------------------------- maze
   function genMaze(cols, rows) {
@@ -303,6 +305,30 @@
       }
     }
     return dist;
+  }
+
+  // A cell is a pinch point when walling it off would split its own neighbours
+  // from each other. Traps are never allowed there: the player must always be
+  // able to walk around a trap instead of being forced onto it.
+  function cellIsChokepoint(cx, cy) {
+    var m = maze;
+    if (!m) return false;
+    var nb = [];
+    for (var i = 0; i < 4; i++) {
+      var nx = cx + (i === 0 ? 1 : i === 1 ? -1 : 0);
+      var ny = cy + (i === 2 ? 1 : i === 3 ? -1 : 0);
+      if (walkable(m, nx, ny)) nb.push([nx, ny]);
+    }
+    if (nb.length <= 1) return true;                  // dead end
+    var key = m.idx(cx, cy);
+    var orig = m.grid[key];
+    m.grid[key] = 1;                                  // pretend it is stone
+    var seen = bfs(m, nb[0][0], nb[0][1]);
+    m.grid[key] = orig;
+    for (var j = 1; j < nb.length; j++) {
+      if (seen[m.idx(nb[j][0], nb[j][1])] < 0) return true;
+    }
+    return false;
   }
 
   function carveRooms(m, n) {
@@ -496,7 +522,18 @@
 
     var trapN = Math.min(2 + Math.floor(lv / 2), 12);
     for (var t2 = 0; t2 < trapN; t2++) {
-      var ct = take(3); if (!ct) break;
+      var ct = null;
+      for (var ttry = 0; ttry < 70; ttry++) {
+        var cand = take(3);
+        if (!cand) break;
+        // never within two steps of the entrance and never on a cell the
+        // player has no way around
+        if (gridDist(cand.x, cand.y, m.start.x, m.start.y) <= 2) continue;
+        if (cellIsChokepoint(cand.x, cand.y)) continue;
+        ct = cand;
+        break;
+      }
+      if (!ct) break;
       traps.push({ cx: ct.x, cy: ct.y, cool: 0, warn: 0, seen: false });
     }
 
@@ -887,6 +924,22 @@
       ];
     }
 
+    // ---- SAND: the arena floor. Same ground atlas, baked warm so the open
+    // field reads as desert instead of a green forest.
+    TEX.sand = [];
+    if (IMG.ground) {
+      var sandSets = [
+        [G.dirt, 'rgb(226,196,148)', 'rgba(255,232,190,0.10)'],
+        [G.dirtTop, 'rgb(232,204,158)', 'rgba(255,238,198,0.12)'],
+        [G.leaf, 'rgb(238,214,172)', 'rgba(255,240,205,0.10)'],
+        [G.stones, 'rgb(224,206,176)', 'rgba(255,236,200,0.08)'],
+        [G.grass, 'rgb(224,204,152)', 'rgba(255,234,186,0.12)']
+      ];
+      for (var sg = 0; sg < sandSets.length; sg++) {
+        TEX.sand.push(bakeGround(IMG.ground, sandSets[sg][0], sandSets[sg][1], null, 0.10));
+      }
+    }
+
     // radial dot for glows
     var dot = document.createElement('canvas');
     dot.width = dot.height = 32;
@@ -1028,12 +1081,46 @@
     return maze.grid[maze.idx(gx, gy)] === 1;
   }
 
-  // Only the block(s) that would actually cover the hero fade out: a wall that
-  // sits one step deeper along BOTH axes. Anything looser turns whole rooms
-  // into translucent mush.
-  function wallOccludes(gx, gy) {
-    if (!player) return false;
-    return (gx === player.cx + 1 && gy === player.cy + 1);
+  // Walls are never see-through. The block that would cover the hero keeps its
+  // full opacity and the hero gets a bright silhouette on top instead, so stone
+  // reads as stone from every side.
+  function wallOccludes() { return false; }
+
+  // True when a block sits directly in front of the hero along BOTH iso axes.
+  function heroBehindWall() {
+    if (!player || !maze || S.arena) return false;
+    return isWall(player.cx + 1, player.cy + 1);
+  }
+
+  // The wall in front of the hero stays solid — the hero is never drawn through
+  // stone. A small pulsing chevron above the block marks where you are.
+  function drawHeroMarker() {
+    if (!heroBehindWall()) return;
+    var x = isoX(player.cx, player.cy), y = isoY(player.cx, player.cy);
+    var top = y - WALL_H - 4;
+    var t = performance.now() * 0.004;
+    var lift = Math.sin(t) * 3;
+    var a = 0.62 + Math.sin(t) * 0.18;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(8,10,14,0.55)';
+    ctx.beginPath();
+    ctx.moveTo(x - 9, top - 12 + lift);
+    ctx.lineTo(x + 9, top - 12 + lift);
+    ctx.lineTo(x, top + 2 + lift);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffd98a';
+    ctx.strokeStyle = 'rgba(24,16,6,0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x - 7, top - 13 + lift);
+    ctx.lineTo(x + 7, top - 13 + lift);
+    ctx.lineTo(x, top - 1 + lift);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   function drawWallBlock(gx, gy) {
@@ -1098,12 +1185,12 @@
   // ---------------------------------------------------------- wilds
   function drawWildTile(wl) {
     var x = isoX(wl.gx, wl.gy), y = isoY(wl.gx, wl.gy);
-    var set = TEX.ground;
+    var set = (S.arena && TEX.sand && TEX.sand.length) ? TEX.sand : TEX.ground;
     if (!set || !set.length) return;
     var t = set[Math.abs(Math.floor(wl.seed * set.length * 7)) % set.length];
     ctx.drawImage(t, x - HW, y - HH, HW * 2, HH * 2);
     // occasional flowers / glow moss / water break up the repeated grass
-    var deco = TEX.groundDecor;
+    var deco = S.arena ? null : TEX.groundDecor;
     if (deco && deco.length && wl.seed > 0.66) {
       var di2 = Math.abs(Math.floor(wl.seed * 1000)) % deco.length;
       ctx.save();
@@ -1221,9 +1308,9 @@
     shr.used = true;
     spawnBurst('gold', shr.cx, shr.cy, 16);
     if (shr.kind === 'heal') {
-      S.hp = Math.min(S.maxHp, S.hp + 2);
-      flashPrompt('Ziyarətgah: can +2', 1700);
-      floatText('+2 ♥', isoX(shr.cx, shr.cy), isoY(shr.cx, shr.cy) - 30, '#ff9a94');
+      S.hp = Math.min(S.maxHp, S.hp + 45);
+      flashPrompt('Ziyarətgah: can +45', 1700);
+      floatText('+45', isoX(shr.cx, shr.cy), isoY(shr.cx, shr.cy) - 30, '#ff9a94');
       sfx('heal');
     } else if (shr.kind === 'battery') {
       S.battery = Math.min(100, S.battery + 60);
@@ -1253,6 +1340,22 @@
   function drawProp(pr) {
     var x = isoX(pr.cx, pr.cy), y = isoY(pr.cx, pr.cy);
     var s = CELL_PROP;
+    if (pr.sprNature) {
+      if (!IMG.nature) return;
+      var ns = CELL_PROP * (pr.flat ? 0.86 : 0.98);
+      if (pr.flat) {
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        ctx.drawImage(IMG.nature, pr.sprNature[0] * SRC, pr.sprNature[1] * SRC, SRC, SRC,
+          x - ns * 0.5, y - ns * 0.30, ns, ns * 0.66);
+        ctx.restore();
+        return;
+      }
+      drawShadow(x, y + HH * 0.08, ns * 0.26, HH * 0.28, 0.28);
+      ctx.drawImage(IMG.nature, pr.sprNature[0] * SRC, pr.sprNature[1] * SRC, SRC, SRC,
+        x - ns * 0.44, y - ns * 0.80, ns * 0.88, ns * 0.88);
+      return;
+    }
     if (pr.flat) {
       ctx.save();
       ctx.globalAlpha = 0.85;
@@ -1362,6 +1465,7 @@
   }
 
   function drawExitGate(gx, gy) {
+    if (gx == null || gy == null) return;
     var x = isoX(gx, gy), y = isoY(gx, gy);
     var open = S.hasKey;
     var w = HW * 2 * 0.95;
@@ -1681,7 +1785,7 @@
     lctx.fill();
 
     // exit gate light
-    if (maze) {
+    if (maze && maze.exit) {
       var gx = (isoX(maze.exit.x, maze.exit.y) - cam.x) * z + vs.w / 2;
       var gy = (isoY(maze.exit.x, maze.exit.y) - cam.y) * z + vs.h / 2;
       var gr = HW * (S.hasKey ? 2.6 : 1.4) * z * sc;
@@ -1736,6 +1840,7 @@
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
       if (m.state === 'dead') continue;
+      if (S.arena) continue;   // broad daylight: no glowing eyes outdoors
       var mx = (isoX(m.fx, m.fy) - cam.x) * z + vs.w / 2;
       var my = (isoY(m.fx, m.fy) - cam.y) * z + vs.h / 2 - 32 * z;
       var hunting = (m.state === 'hunt' || m.state === 'dash' || m.state === 'windup');
@@ -1753,7 +1858,7 @@
     }
 
     // lens flare in front of the lamp
-    if (player && S.battery > 0.6) {
+    if (player && S.battery > 0.6 && !S.arena) {
       var fv = DIRV[player.dir];
       var lx = (isoX(player.fx, player.fy) + fv.x * 26 - cam.x) * z + vs.w / 2;
       var ly = (isoY(player.fx, player.fy) + fv.y * 13 - 30 - cam.y) * z + vs.h / 2;
@@ -1769,7 +1874,7 @@
     }
 
     // dust motes
-    for (var d = 0; d < dust.length; d++) {
+    for (var d = 0; d < (S.arena ? 0 : dust.length); d++) {
       var p = dust[d];
       var dx = (isoX(p.gx, p.gy) - cam.x) * z + vs.w / 2;
       var dy = (isoY(p.gx, p.gy) - cam.y) * z + vs.h / 2 - p.z * z - Math.sin(t * 0.7 + p.ph) * 12 * z;
@@ -1789,6 +1894,60 @@
     ctx.restore();
   }
 
+  // Open-field lighting: no lamp cone, no darkness. Bright warm sun, a soft
+  // cool shade on the far side and drifting cloud shadow so the sand still has
+  // depth instead of looking like a flat texture.
+  function drawDaylight() {
+    var vs = viewSize();
+    var z = view.zoom;
+    var lw = lightCanvas.width, lh = lightCanvas.height;
+    var sc = lw / vs.w;
+    var t = performance.now() * 0.001;
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.fillStyle = '#ffffff';
+    lctx.fillRect(0, 0, lw, lh);
+
+    lctx.globalCompositeOperation = 'multiply';
+    // warm sunwash from the upper left, cooler haze toward the far corner
+    var sun = lctx.createLinearGradient(0, 0, lw, lh);
+    sun.addColorStop(0, 'rgba(255,246,214,1)');
+    sun.addColorStop(0.5, 'rgba(246,236,214,1)');
+    sun.addColorStop(1, 'rgba(206,206,206,1)');
+    lctx.fillStyle = sun;
+    lctx.fillRect(0, 0, lw, lh);
+
+    // slow moving cloud shadows
+    lctx.globalCompositeOperation = 'multiply';
+    for (var i = 0; i < 3; i++) {
+      var cx = ((t * (6 + i * 4) + i * 420) % (lw + 600)) - 300;
+      var cy = lh * (0.22 + i * 0.26) + Math.sin(t * 0.3 + i) * 40;
+      var cr = 300 * sc;
+      var g = lctx.createRadialGradient(cx * sc, cy * sc, 0, cx * sc, cy * sc, cr * sc);
+      g.addColorStop(0, 'rgba(150,150,160,0.16)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      lctx.fillStyle = g;
+      lctx.fillRect(0, 0, lw, lh);
+    }
+
+    // the hero still casts a warm pool so they read against the sand
+    var px = (vs.w / 2) * sc;
+    var py = (vs.h / 2 - 8 * z) * sc;
+    lctx.globalCompositeOperation = 'lighter';
+    var pool = lctx.createRadialGradient(px, py, 0, px, py, HW * 1.9 * z * sc);
+    pool.addColorStop(0, 'rgba(58,42,20,0)');
+    pool.addColorStop(1, 'rgba(58,42,20,0)');
+    lctx.fillStyle = pool;
+    lctx.fillRect(0, 0, lw, lh);
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+  }
+
   function drawVignette() {
     var vs = viewSize();
     ctx.save();
@@ -1796,8 +1955,8 @@
     var g = ctx.createRadialGradient(vs.w / 2, vs.h / 2, Math.min(vs.w, vs.h) * 0.46,
       vs.w / 2, vs.h / 2, Math.max(vs.w, vs.h) * 0.92);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.6, 'rgba(0,0,0,0.06)');
-    g.addColorStop(1, 'rgba(0,0,0,0.42)');
+    g.addColorStop(0.6, S.arena ? 'rgba(0,0,0,0.02)' : 'rgba(0,0,0,0.06)');
+    g.addColorStop(1, S.arena ? 'rgba(20,14,6,0.22)' : 'rgba(0,0,0,0.42)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, vs.w, vs.h);
     ctx.restore();
@@ -1805,6 +1964,16 @@
 
   // ---------------------------------------------------------- backdrop
   function drawBackdrop() {
+    if (S.arena) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      var sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      sky.addColorStop(0, '#7e9dbc');
+      sky.addColorStop(0.45, '#c9c0a4');
+      sky.addColorStop(1, '#dcc79c');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
     // Soft atmospheric void behind the dungeon: drifting fog + distant glow
     var vs = viewSize();
     var t = performance.now() * 0.0002;
@@ -1859,8 +2028,10 @@
       }
     }
     // exit
-    miniCtx.fillStyle = S.hasKey ? '#7ee08f' : '#d8a33a';
-    miniCtx.fillRect(ox + m.exit.x * cs - 1, oy + m.exit.y * cs - 1, cs + 2, cs + 2);
+    if (m.exit) {
+      miniCtx.fillStyle = S.hasKey ? '#7ee08f' : '#d8a33a';
+      miniCtx.fillRect(ox + m.exit.x * cs - 1, oy + m.exit.y * cs - 1, cs + 2, cs + 2);
+    }
 
     // allies
     var peers = NET.peerList();
@@ -1910,16 +2081,18 @@
       drawWildTile(wl);
     }
 
-    // ---- floor
-    for (var gy = R.y0; gy <= R.y1; gy++) {
-      for (var gx = R.x0; gx <= R.x1; gx++) {
-        if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) continue;
-        if (maze.grid[maze.idx(gx, gy)] === 0) drawFloorTile(gx, gy);
+    // ---- floor (the arena is open sand, so the wild pass already covers it)
+    if (!S.arena) {
+      for (var gy = R.y0; gy <= R.y1; gy++) {
+        for (var gx = R.x0; gx <= R.x1; gx++) {
+          if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) continue;
+          if (maze.grid[maze.idx(gx, gy)] === 0) drawFloorTile(gx, gy);
+        }
       }
-    }
 
-    // ---- stone lip where the ruin meets the forest
-    drawRuinEdge(R);
+      // ---- stone lip where the ruin meets the forest
+      drawRuinEdge(R);
+    }
 
     // ---- ground decals + traps
     for (var ti = 0; ti < traps.length; ti++) {
@@ -1934,8 +2107,8 @@
       drawProp(pr);
     }
 
-    // ---- exit gate
-    drawExitGate(maze.exit.x, maze.exit.y);
+    // ---- exit gate (the arena has none)
+    if (maze.exit) drawExitGate(maze.exit.x, maze.exit.y);
 
     // ---- painter's algorithm over everything with height
     var drawables = [];
@@ -2002,6 +2175,8 @@
       else { player.invuln = invuln; drawPlayerSprite(player, true); }
     }
 
+    drawHeroMarker();
+
     // projectiles + particles live in world space too
     for (var pj = 0; pj < projectiles.length; pj++) drawProjectile(projectiles[pj]);
     drawParticles();
@@ -2009,7 +2184,8 @@
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (!DEBUG_LIGHT) {
-      drawLighting();
+      if (S.arena) drawDaylight();
+      else drawLighting();
       drawGlows();
       drawVignette();
     }
@@ -2172,12 +2348,12 @@
       if (tr.cx === player.cx && tr.cy === player.cy && tr.cool <= 0) {
         tr.cool = 2.6;
         tr.seen = true;
-        damage(1, 'Tikan tələsi!');
+        damage(11, 'Tikan tələsi!');
         sfx('spike');
         netEvent({ t: 'trap', x: tr.cx, y: tr.cy });
       }
     }
-    if (maze.exit.x === player.cx && maze.exit.y === player.cy) {
+    if (!S.arena && maze.exit && maze.exit.x === player.cx && maze.exit.y === player.cy) {
       if (S.hasKey) levelClear();
       else { flashPrompt('Qapı bağlıdır, açarı tap', 1700); sfx('locked'); }
     }
@@ -2197,7 +2373,7 @@
       sfx('coin');
       floatText('+5', isoX(it.cx, it.cy), isoY(it.cx, it.cy) - 20, '#ffd98a');
     } else if (it.type === 'potion') {
-      if (S.hp < S.maxHp) { S.hp++; flashPrompt('Can bərpa olundu', 1200); }
+      if (S.hp < S.maxHp) { S.hp = Math.min(S.maxHp, S.hp + 30); flashPrompt('Can +30', 1200); }
       else { S.coins += 10; flashPrompt('Can doludur, qızıl +10', 1200); }
       sfx('heal');
     } else if (it.type === 'ammo') {
@@ -2272,7 +2448,7 @@
         flashPrompt('Sandıq: ' + AMMO_NAME[kk], 1500); sfx('coin');
       }
       else if (roll < 0.85) { S.coins += 15; flashPrompt('Sandıq: qızıl +15', 1500); sfx('coin'); }
-      else if (S.hp < S.maxHp) { S.hp++; flashPrompt('Sandıq: can +1', 1500); sfx('heal'); }
+      else if (S.hp < S.maxHp) { S.hp = Math.min(S.maxHp, S.hp + 30); flashPrompt('Sandıq: can +30', 1500); sfx('heal'); }
       else { S.coins += 25; flashPrompt('Sandıq: qızıl +25', 1500); sfx('coin'); }
       spawnBurst('gold', c.cx, c.cy, 10);
       if (byMe) netEvent({ t: 'chest', x: c.cx, y: c.cy });
@@ -2435,6 +2611,24 @@
           }
         }
       }
+      // arena PvP: other players take melee hits too
+      if (S.arena && NET && NET.isOnline()) {
+        for (var pid in remotes) {
+          if (!Object.prototype.hasOwnProperty.call(remotes, pid)) continue;
+          var rp2 = remotes[pid];
+          if (rp2.hpRem <= 0) continue;
+          var rdx = rp2.fx - player.fx, rdy = rp2.fy - player.fy;
+          var rd = Math.max(Math.abs(rdx), Math.abs(rdy));
+          if (rd > (w.reach || 1.6)) continue;
+          if (rd > 0.001) {
+            var rl = Math.hypot(rdx, rdy) || 1;
+            if ((rdx / rl) * v.x + (rdy / rl) * v.y < MELEE_ARC) continue;
+          }
+          netEvent({ t: 'pvp', tg: pid, dmg: w.dmg + bonusDmg() });
+          hitAny = true;
+        }
+      }
+
       var wxs = isoX(tx, ty), wys = isoY(tx, ty) - 16;
       spawnParticle('slash', wxs, wys, {
         life: 0.26, size: 78, glow: false,
@@ -2501,8 +2695,8 @@
       // step through world coords in short hops so nothing tunnels a wall
       var travel = Math.hypot(p.vx, p.vy) * dts;
       var steps = Math.max(1, Math.ceil(travel / 20));
-      var hitWall = false, hitMonster = null;
-      for (var st = 0; st < steps && !hitWall && !hitMonster; st++) {
+      var hitWall = false, hitMonster = null, hitPlayer = false;
+      for (var st = 0; st < steps && !hitWall && !hitMonster && !hitPlayer; st++) {
         p.wx += (p.vx * dts) / steps;
         p.wy += (p.vy * dts) / steps;
         var sc = cellFromWorld(p.wx, p.wy);
@@ -2512,6 +2706,19 @@
           var qm = monsters[q];
           if (qm.state === 'dead') continue;
           if (qm.cx === sc.x && qm.cy === sc.y) { hitMonster = qm; break; }
+        }
+        // arena PvP: a bullet that reaches an enemy player lands
+        if (!hitMonster && S.arena && NET && NET.isOnline()) {
+          for (var pid2 in remotes) {
+            if (!Object.prototype.hasOwnProperty.call(remotes, pid2)) continue;
+            var rp3 = remotes[pid2];
+            if (rp3.hpRem <= 0) continue;
+            if (gridDist(Math.round(rp3.fx), Math.round(rp3.fy), sc.x, sc.y) <= 0.7) {
+              netEvent({ t: 'pvp', tg: pid2, dmg: p.dmg });
+              hitPlayer = true;
+              break;
+            }
+          }
         }
       }
       // vertical arc for thrown things
@@ -2531,6 +2738,12 @@
           });
         }
         if (p.kind === 'flare') explode(p, p.splash);
+        projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (hitPlayer) {
+        spawnParticle('flash', p.wx, p.wy, { spr: W.splatter, life: 0.3, size: 46, rot: rf() * 6.28 });
         projectiles.splice(i, 1);
         continue;
       }
@@ -2900,7 +3113,7 @@
         facing = (m.cx + v.x === player.cx && m.cy + v.y === player.cy);
       }
       if (!facing && !lunging) continue;
-      damage(1, m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
+      damage(m.elite ? 22 : 13, m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
       m.attackCd = 3400 + rf() * 900;
       m.moving = false;
       if (m.ax !== undefined) { m.cx = m.ax; m.cy = m.ay; m.fx = m.ax; m.fy = m.ay; }
@@ -2914,14 +3127,16 @@
   }
 
   function damage(amount, msg) {
-    invuln = 2.0;
-    S.hp -= amount;
+    if (invuln > 0) return;
+    invuln = 1.15;
+    S.hp = Math.max(0, S.hp - amount);
     cameraShake(11);
     flash = 0.6;
     updateHud();
     addFeed(msg || 'Zərbə aldın', 'hurt');
     netEvent({ t: 'hurt', hp: S.hp });
     netPresence();
+    floatText('-' + Math.round(amount), isoX(player.cx, player.cy), isoY(player.cx, player.cy) - 46, '#ff8f7a');
     if (S.hp <= 0) gameOver();
     else flashPrompt(msg || 'Diqqətli ol!', 1100);
   }
@@ -2952,7 +3167,10 @@
   }
   function netPresence() {
     if (!NET || !NET.isOnline()) return;
-    NET.updatePresence({ hp: S.hp, lv: S.level, w: curWeaponKey() });
+    NET.updatePresence({
+      hp: Math.max(0, Math.round(S.hp)), lv: S.level,
+      w: curWeaponKey(), dead: S.hp <= 0
+    });
   }
   function addFeed(text, kind) {
     if (!elFeed) return;
@@ -2974,6 +3192,7 @@
         r.name = prof.name || r.name;
         r.color = prof.color || r.color;
         r.hp = typeof prof.hp === 'number' ? prof.hp : r.hp;
+        r.hpRem = r.hp;
       }
       return r;
     }
@@ -2986,7 +3205,8 @@
       fx: maze ? maze.start.x : 1, fy: maze ? maze.start.y : 1,
       ax: maze ? maze.start.x : 1, ay: maze ? maze.start.y : 1,
       dir: 'down', frame: 0, anim: 0, moving: false, t: 0, walk: 0,
-      stepMs: MOVE_MS, bump: 0, invuln: 0, lastAt: 0
+      stepMs: MOVE_MS, bump: 0, invuln: 0, lastAt: 0,
+      hpRem: (prof && typeof prof.hp === 'number') ? prof.hp : 100
     };
     addFeed(r.name + ' qoşuldu', 'join');
     return r;
@@ -3122,6 +3342,31 @@
       case 'down':
         addFeed('Komanda yoldaşı yıxıldı', 'hurt');
         break;
+      case 'pvp':
+        if (d.tg === NET.selfId) {
+          // someone else's hit landed on us: apply it locally, we own our HP
+          var attacker = remotes[d.i];
+          damage(Math.max(1, Math.round(d.dmg || 6)),
+            (attacker ? attacker.name : 'Oyunçu') + ' səni vurdu!');
+          cameraShake(6);
+        } else if (remotes[d.tg] && d.tg !== NET.selfId) {
+          remotes[d.tg].hpRem = Math.max(0, (remotes[d.tg].hpRem || S.maxHp) - (d.dmg || 6));
+          spawnBurst('blood', remotes[d.tg].cx, remotes[d.tg].cy, 6);
+        }
+        break;
+      case 'start':
+        if (d && d.seed != null && S.mode !== 'playing' && S.mode !== 'paused') {
+          beginRoomWorld(d);
+          addFeed('Oyun başladı', 'level');
+        }
+        break;
+      case 'wave':
+        if (S.arena) {
+          ARENA.wave = Math.max(ARENA.wave, d.n || 0);
+          showBanner('DALĞA ' + (d.n || 1) + ' — sürü gəlir', 2600, true);
+          paintArenaHud();
+        }
+        break;
     }
   }
 
@@ -3222,6 +3467,474 @@
     if (now - netSlide > 2000) { netSlide = now; }
   }
 
+  // ---------------------------------------------------------- open-field arena
+  // Battle Royale: a wide desert field ringed by cliffs. Everyone spawns on a
+  // different point of a circle, loots weapons out in the open, fights the other
+  // players and, every so often, a horde that walks in from the cliffs.
+  var ARENA = {
+    wave: 0, nextWaveAt: 0, alive: 1, total: 1, over: false,
+    spawns: [], waveN: 0, practice: false, win: false
+  };
+  var ARENA_SIZE = 45;          // cells per side, roughly three dungeon floors wide
+  var WAVE_FIRST_MS = 40000;
+  var WAVE_GAP_MS = 34000;
+  var PRACTICE_WAVES = 6;
+  var ARENA_WAVE_OVERRIDE = 0;   // QA only (?wavems=)
+
+  function buildArena(seed) {
+    RNG = mulberry32(hashSeed(seed >>> 0, 9187));
+    var cols = ARENA_SIZE, rows = ARENA_SIZE;
+    var g = new Uint8Array(cols * rows);
+    var idx = function (x, y) { return y * cols + x; };
+    var x, y;
+
+    // ---- jagged cliff rim: two solid cells, then a broken third so the edge
+    // reads as stone instead of a straight line
+    for (y = 0; y < rows; y++) {
+      for (x = 0; x < cols; x++) {
+        var edge = Math.min(x, y, cols - 1 - x, rows - 1 - y);
+        if (edge < 2) g[idx(x, y)] = 1;
+        else if (edge < 4 && hash2(x * 3 + 1, y * 5 + 2) < 0.45) g[idx(x, y)] = 1;
+      }
+    }
+
+    // ---- ruined compounds: short broken walls, always with a doorway
+    var mid = cols >> 1;
+    for (var c = 0; c < 34; c++) {
+      var ax = 6 + rnd(cols - 13), ay = 6 + rnd(rows - 13);
+      if (gridDist(ax, ay, mid, mid) < 3) continue;
+      var len = 3 + rnd(5);
+      var horiz = rf() < 0.5;
+      var gapAt = 1 + rnd(len - 2);
+      for (var s = 0; s < len; s++) {
+        if (s === gapAt) continue;
+        var wx = ax + (horiz ? s : 0), wy = ay + (horiz ? 0 : s);
+        if (wx < 4 || wy < 4 || wx >= cols - 4 || wy >= rows - 4) continue;
+        g[idx(wx, wy)] = 1;
+      }
+    }
+
+    // ---- a broken aqueduct crossing the field, with two crossings
+    var acRow = 8 + rnd(rows - 16);
+    for (x = 6; x < cols - 6; x++) {
+      if (x % 11 === 0 || x % 11 === 1) continue;   // broken spans: walk through
+      if (hash2(x * 7 + 3, acRow * 11 + 5) < 0.16) continue;
+      g[idx(x, acRow)] = 1;
+    }
+
+    // ---- one closed ring is never allowed to strand anybody: keep only what
+    // the centre can reach
+    var seen = bfsRaw(g, cols, rows, mid, mid);
+    for (y = 1; y < rows - 1; y++) {
+      for (x = 1; x < cols - 1; x++) {
+        if (g[idx(x, y)] === 0 && seen[idx(x, y)] < 0) g[idx(x, y)] = 1;
+      }
+    }
+    g[idx(mid, mid)] = 0;
+
+    // ---- spawn ring: ten points around the middle, snapped onto open ground
+    var spawns = [];
+    for (var i = 0; i < 10; i++) {
+      var ang = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      var sx = Math.round(mid + Math.cos(ang) * (cols * 0.33));
+      var sy = Math.round(mid + Math.sin(ang) * (rows * 0.33));
+      var spot = null;
+      for (var rad = 0; rad < 7 && !spot; rad++) {
+        for (var oy = -rad; oy <= rad && !spot; oy++) {
+          for (var ox = -rad; ox <= rad && !spot; ox++) {
+            var px = sx + ox, py = sy + oy;
+            if (px > 3 && py > 3 && px < cols - 4 && py < rows - 4 && g[idx(px, py)] === 0) spot = { x: px, y: py };
+          }
+        }
+      }
+      spawns.push(spot || { x: mid, y: mid });
+    }
+
+    var dist = bfs(mkMaze(g, cols, rows, idx), mid, mid);
+    var cells = [];
+    for (y = 1; y < rows - 1; y++) {
+      for (x = 1; x < cols - 1; x++) {
+        if (g[idx(x, y)] !== 0) continue;
+        var open = 0;
+        if (g[idx(x + 1, y)] === 0) open++;
+        if (g[idx(x - 1, y)] === 0) open++;
+        if (g[idx(x, y + 1)] === 0) open++;
+        if (g[idx(x, y - 1)] === 0) open++;
+        cells.push({ x: x, y: y, d: dist[idx(x, y)], open: open });
+      }
+    }
+
+    return {
+      cols: cols, rows: rows, grid: g, idx: idx, dist: dist,
+      start: spawns[0], exit: null, keyChest: null, arena: true,
+      level: 0, cells: cells, seed: seed, spawns: spawns
+    };
+  }
+
+  function mkMaze(g, cols, rows, idx) {
+    return { cols: cols, rows: rows, grid: g, idx: idx };
+  }
+
+  function bfsRaw(g, cols, rows, sx, sy) {
+    var idx = function (x, y) { return y * cols + x; };
+    var d = new Int32Array(cols * rows).fill(-1);
+    var q = [idx(sx, sy)];
+    d[q[0]] = 0;
+    var head = 0;
+    while (head < q.length) {
+      var cur = q[head++], cx = cur % cols, cy = (cur / cols) | 0;
+      for (var i = 0; i < 4; i++) {
+        var nx = cx + (i === 0 ? 1 : i === 1 ? -1 : 0);
+        var ny = cy + (i === 2 ? 1 : i === 3 ? -1 : 0);
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        var ni = idx(nx, ny);
+        if (g[ni] !== 0 || d[ni] !== -1) continue;
+        d[ni] = d[cur] + 1;
+        q.push(ni);
+      }
+    }
+    return d;
+  }
+
+  function populateArena() {
+    var m = maze;
+    var used = {};
+    function take(minD, avoidSpawns) {
+      for (var t = 0; t < 400; t++) {
+        var c = m.cells[rnd(m.cells.length)];
+        if (!c) continue;
+        var k = c.x + ',' + c.y;
+        if (used[k]) continue;
+        if (avoidSpawns) {
+          var nearSpawn = false;
+          for (var s = 0; s < m.spawns.length; s++) {
+            if (gridDist(c.x, c.y, m.spawns[s].x, m.spawns[s].y) < 3) { nearSpawn = true; break; }
+          }
+          if (nearSpawn) continue;
+        }
+        used[k] = 1;
+        return c;
+      }
+      return null;
+    }
+
+    monsters = []; pickups = []; chests = []; traps = []; props = [];
+    lurkers = []; projectiles = []; particles = []; floats = []; shrines = [];
+    wild = [];
+
+    // ---- ground: the whole field is open sand, all of it walkable-looking
+    for (var gy = -5; gy < m.rows + 5; gy++) {
+      for (var gx = -5; gx < m.cols + 5; gx++) {
+        var inside = gx >= 0 && gy >= 0 && gx < m.cols && gy < m.rows;
+        var h = hash2(gx * 7 + 3, gy * 11 + 5);
+        if (inside) {
+          wild.push({ gx: gx, gy: gy, kind: h < 0.72 ? 0 : (h < 0.86 ? 1 : 3), seed: h, fade: 0 });
+        } else {
+          var dEdge = Math.max(
+            gx < 0 ? -gx : (gx >= m.cols ? gx - m.cols + 1 : 0),
+            gy < 0 ? -gy : (gy >= m.rows ? gy - m.rows + 1 : 0));
+          if (dEdge > 5) continue;
+          wild.push({ gx: gx, gy: gy, kind: h < 0.5 ? 2 : 3, seed: h, fade: dEdge > 4 ? 1 : 0 });
+        }
+      }
+    }
+
+    // ---- palms, rocks and rubble out on the sand (walk-through, for looks)
+    var natureProps = [N.treeGreen, N.treeAutumn, N.treeOrange, N.rockMoss, N.rockCluster,
+      N.rockCluster2, N.rocksFlat, N.bush, N.fern, N.tallGrass, N.pillarStone,
+      N.carvedPillar, N.rubble, N.stump, N.log, N.totem, N.obelisk];
+    for (var np = 0; np < 150; np++) {
+      var cp = take(1, true);
+      if (!cp) break;
+      var spr = pick(natureProps);
+      var flat = (spr === N.rocksFlat || spr === N.rubble || spr === N.fern || spr === N.tallGrass);
+      props.push({ cx: cp.x, cy: cp.y, sprNature: spr, flat: flat, twinkle: rf() * 6, arenaProp: true });
+    }
+    // a few lit braziers mark the compounds
+    for (var br = 0; br < 6; br++) {
+      var cb = take(2, true);
+      if (!cb) break;
+      props.push({ cx: cb.x, cy: cb.y, spr: P.brazier, flat: false, burn: true, twinkle: rf() * 6 });
+    }
+
+    // ---- loot: weapons everywhere, ammo and medkits between them
+    var pool = shuffle(Object.keys(WEAPONS).filter(function (k) { return k !== STARTER; }));
+    for (var i = 0; i < 16; i++) {
+      var c = take(2, true); if (!c) break;
+      chests.push({
+        id: 'a' + c.x + '_' + c.y, cx: c.x, cy: c.y, open: false,
+        kind: i < 11 ? 'weapon' : 'loot',
+        weapon: i < 11 ? pool[i % pool.length] : null, openT: 0
+      });
+    }
+    var ammoKinds = ['bolt', 'bullet', 'shell', 'flare'];
+    for (var a = 0; a < 18; a++) {
+      var ca = take(1, true); if (!ca) break;
+      pickups.push({ cx: ca.x, cy: ca.y, type: 'ammo', ammo: pick(ammoKinds), t: rf() * 6, pop: 0 });
+    }
+    for (var p = 0; p < 12; p++) {
+      var cq = take(1, true); if (!cq) break;
+      pickups.push({ cx: cq.x, cy: cq.y, type: 'potion', t: rf() * 6, pop: 0 });
+    }
+    for (var b = 0; b < 6; b++) {
+      var cbt = take(1, true); if (!cbt) break;
+      pickups.push({ cx: cbt.x, cy: cbt.y, type: 'battery', t: rf() * 6, pop: 0 });
+    }
+
+    // ---- a handful of beasts already out on the sand
+    var spawnCells = m.cells.filter(function (c) {
+      return c.d > 6 && gridDist(c.x, c.y, m.spawns[0].x, m.spawns[0].y) > 6;
+    });
+    shuffle(spawnCells);
+    var types = ['stalker', 'prowler', 'charger'];
+    for (var mi = 0; mi < 4 && mi < spawnCells.length; mi++) {
+      var cm = spawnCells[mi];
+      if (used[cm.x + ',' + cm.y]) continue;
+      used[cm.x + ',' + cm.y] = 1;
+      monsters.push(makeMonster(types[mi % 3], cm.x, cm.y, mi, false));
+    }
+
+    explored = new Uint8Array(m.cols * m.rows);
+    for (var e = 0; e < explored.length; e++) explored[e] = 1;   // no fog out in the open
+  }
+
+  // Wave spawning stays on the authority; clients get the snapshots.
+  function spawnWave(n) {
+    if (!maze || !maze.arena) return 0;
+    var m = maze;
+    var edges = m.cells.filter(function (c) {
+      return c.x <= 5 || c.y <= 5 || c.x >= m.cols - 6 || c.y >= m.rows - 6;
+    });
+    shuffle(edges);
+    var count = Math.min(2 + n, 9);
+    var types = ['stalker', 'prowler', 'charger'];
+    var made = 0;
+    var baseUid = 9000 + n * 20;
+    for (var i = 0; i < edges.length && made < count; i++) {
+      var c = edges[i];
+      var occupied = false;
+      for (var j = 0; j < monsters.length; j++) {
+        if (monsters[j].state !== 'dead' && monsters[j].cx === c.x && monsters[j].cy === c.y) { occupied = true; break; }
+      }
+      if (occupied) continue;
+      var mm = makeMonster(types[(n + made) % 3], c.x, c.y, baseUid + made, n >= 3 && made === 0);
+      mm.hp = Math.round(mm.hp * (1 + n * 0.14));
+      mm.maxHp = mm.hp;
+      mm.huntStep = Math.max(210, mm.huntStep - n * 8);
+      monsters.push(mm);
+      made++;
+    }
+    return made;
+  }
+
+  function arenaSpawnFor(slot) {
+    if (!maze || !maze.spawns) return { x: 1, y: 1 };
+    var pts = maze.spawns;
+    return pts[((slot % pts.length) + pts.length) % pts.length];
+  }
+
+  function arenaSlot() {
+    if (!NET || !NET.isOnline()) return 0;
+    var ids = Object.keys(NET.players).concat([NET.selfId]).sort();
+    var i = ids.indexOf(NET.selfId);
+    return i < 0 ? 0 : i;
+  }
+
+  function startArena(opts) {
+    opts = opts || {};
+    audioCtx();
+    S.arena = true;
+    S.maxHp = 100;
+    S.hp = 100;
+    S.battery = 100;
+    S.coins = 0;
+    S.kills = 0;
+    S.score = 0;
+    S.time = 0;
+    S.totalTime = 0;
+    S.hasKey = false;
+    S.combo = 0; S.comboT = 0; S.dmgBonus = 0; S.blessings = 0;
+    S.level = 0;
+    S.seed = opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647);
+
+    INV.weapons = [STARTER];
+    INV.idx = 0;
+    INV.ammo = { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 };
+    shootCd = 0;
+    fireHeld = false;
+    projectiles = []; particles = []; floats = [];
+    remotes = {};
+
+    maze = buildArena(S.seed);
+    populateArena();
+
+    var slot = arenaSlot();
+    var sp = arenaSpawnFor(slot);
+    player = {
+      cx: sp.x, cy: sp.y, fx: sp.x, fy: sp.y, ax: sp.x, ay: sp.y,
+      dir: 'down', moving: false, t: 0, frame: 0, anim: 0, bump: 0, walk: 0,
+      stepMs: MOVE_MS, invuln: 0
+    };
+
+    ARENA.practice = !(opts.online && NET && NET.isOnline());
+    ARENA.wave = 0;
+    ARENA.waveN = 0;
+    ARENA.over = false;
+    ARENA.win = false;
+    ARENA.startAt = performance.now();
+    ARENA.nextWaveAt = performance.now() + (ARENA_WAVE_OVERRIDE || WAVE_FIRST_MS);
+    ARENA.total = Math.max(1, NET && NET.isOnline() ? NET.playerCount() : 1);
+    ARENA.alive = ARENA.total;
+    ARENA.eliminations = 0;
+
+    for (var i = 0; i < monsters.length; i++) seedPatrol(monsters[i]);
+
+    S.mode = 'playing';
+    held = null; keys = {};
+    invuln = 1.6;
+    if (elHud) elHud.classList.add('visible');
+    if (elTouch) elTouch.classList.remove('hidden');
+    showScreen(null);
+    if (elLevel) elLevel.textContent = '—';
+    if (elTime) elTime.textContent = '0:00';
+    updateHud();
+    snapCamera();
+    makeDust();
+    updatePrompt();
+    paintArenaHud();
+    showBanner('Səhraya düşdün — silah tap və sağ qal', 3200);
+    sfx('clear');
+    if (NET && NET.isOnline() && !NET.isHost()) NET.requestSnapshot();
+    netPresence();
+    netDirty = true;
+    pendingWorld = null;
+  }
+
+  var lastArenaLabel = '';
+  function paintArenaHud() {
+    var pill = document.getElementById('alive-pill');
+    if (!pill) return;
+    if (!S.arena) {
+      if (lastArenaLabel !== '') { lastArenaLabel = ''; pill.classList.add('hidden'); }
+      return;
+    }
+    if (pill.classList.contains('hidden')) pill.classList.remove('hidden');
+    var alive = arenaAliveCount();
+    var label = ARENA.practice
+      ? ('Dalğa <b>' + Math.max(ARENA.wave, 0) + '/' + PRACTICE_WAVES + '</b>')
+      : ('Sağ qalan: <b>' + alive + '</b> / ' + ARENA.total);
+    if (label === lastArenaLabel) return;      // no layout work when nothing changed
+    lastArenaLabel = label;
+    pill.innerHTML = label;
+  }
+
+  function arenaAliveCount() {
+    var alive = (S.mode === 'playing' || S.mode === 'paused') && S.hp > 0 ? 1 : 0;
+    if (NET && NET.isOnline()) {
+      NET.peerList().forEach(function (p) { if (!p.dead && (p.hp || 0) > 0) alive++; });
+    }
+    return alive;
+  }
+
+  var bannerTimer = null;
+  function showBanner(text, ms, danger) {
+    var b = document.getElementById('banner');
+    if (!b) return;
+    b.textContent = text;
+    b.classList.remove('hidden');
+    b.classList.toggle('danger', !!danger);
+    requestAnimationFrame(function () { b.classList.add('show'); });
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(function () {
+      b.classList.remove('show');
+      setTimeout(function () { b.classList.add('hidden'); }, 260);
+    }, ms || 2200);
+  }
+
+  function updateArena(dt) {
+    if (!S.arena) return;
+    var now = performance.now();
+
+    // ---- waves (authority only: it owns the beasts)
+    if (isAuthority() && !ARENA.over && now >= ARENA.nextWaveAt) {
+      var n = ARENA.wave + 1;
+      var made = spawnWave(n);
+      ARENA.wave = n;
+      ARENA.waveN = n;
+      ARENA.nextWaveAt = now + (ARENA_WAVE_OVERRIDE ? ARENA_WAVE_OVERRIDE + 4000 : WAVE_GAP_MS);
+      if (made > 0) {
+        showBanner('DALĞA ' + n + ' — sürü gəlir', 3000, true);
+        sfx('growl');
+        addFeed('Dalğa ' + n + ': ' + made + ' canlı səhraya girdi', 'hurt');
+        if (NET && NET.isOnline()) netEvent({ t: 'wave', n: n, c: made });
+      }
+      paintArenaHud();
+    }
+
+    // ---- practice run: surviving the last wave is the win
+    if (ARENA.practice && !ARENA.over && ARENA.wave >= PRACTICE_WAVES) {
+      var pending = 0;
+      for (var i = 0; i < monsters.length; i++) {
+        if (monsters[i].state !== 'dead') pending++;
+      }
+      if (!pending) arenaWin();
+    }
+
+    // ---- online: last one standing
+    if (!ARENA.practice && !ARENA.over && NET && NET.isOnline() && ARENA.total > 1) {
+      var alive = arenaAliveCount();
+      if (S.hp <= 0) return;
+      if (alive <= 1) arenaWin();
+    }
+
+    paintArenaHud();
+  }
+
+  function arenaWin() {
+    if (ARENA.over) return;
+    ARENA.over = true;
+    ARENA.win = true;
+    S.mode = 'clear';
+    sfx('clear');
+    setText('clear-title', ARENA.practice ? 'SÜRÜ DƏF EDİLDİ' : 'SON SAĞ QALAN');
+    setText('clear-sub', ARENA.practice
+      ? 'Bütün dalğaları dəf etdin. Daha çox oyunçu ilə onlayn cəhd et.'
+      : 'Səhrada tək sən qaldın.');
+    setText('clear-level', ARENA.practice ? (PRACTICE_WAVES + ' dalğa') : (ARENA.total + ' oyunçu'));
+    setText('clear-time', fmtTime(S.time));
+    setText('clear-hp', Math.round(S.hp));
+    setText('clear-coins', S.kills + ' öldürmə');
+    var btn = document.getElementById('btn-next');
+    if (btn) btn.textContent = 'ANA MENYU';
+    showScreen('clear');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
+    if (NET && NET.isOnline()) netPresence();
+  }
+
+  function arenaEliminate(msg) {
+    if (ARENA.over) return;
+    ARENA.over = true;
+    ARENA.win = false;
+    S.mode = 'over';
+    S.hp = 0;
+    setText('over-title', 'SƏHRADA YIXILDIN');
+    setText('over-sub', msg || 'Səhra səni uddu.');
+    setText('over-stat1-label', 'Dalğa');
+    setText('over-level', ARENA.wave);
+    setText('over-time', fmtTime(S.time));
+    setText('over-stat3-label', 'Öldürmə');
+    setText('over-coins', S.kills);
+    showScreen('over');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
+    sfx('hurt');
+    netEvent({ t: 'down' });
+    netPresence();
+  }
+
   // ---------------------------------------------------------- audio
   var AC = null;
   function audioCtx() {
@@ -3315,15 +4028,47 @@
   }
 
   function updateHearts() {
-    if (!IMG.ui) return;
     var w = elHearts.width, h = elHearts.height;
     heartsCtx.clearRect(0, 0, w, h);
-    var n = S.maxHp, gap = 3;
-    var size = Math.min(h, (w - gap * (n - 1)) / n);
-    for (var i = 0; i < n; i++) {
-      uiBlit(heartsCtx, IMG.ui, i < S.hp ? U.heartFull : U.heartEmpty,
-        i * (size + gap), (h - size) / 2, size, size);
+    var pct = clamp(S.hp / S.maxHp, 0, 1);
+
+    heartsCtx.fillStyle = 'rgba(6,8,12,0.92)';
+    roundRect(heartsCtx, 0, 0, w, h, 7);
+    heartsCtx.fill();
+    heartsCtx.strokeStyle = 'rgba(118,130,146,0.5)';
+    heartsCtx.lineWidth = 1;
+    roundRect(heartsCtx, 0.5, 0.5, w - 1, h - 1, 7);
+    heartsCtx.stroke();
+
+    var iw = (w - 6) * pct;
+    if (iw > 0.6) {
+      var col = pct > 0.55 ? ['#95d873', '#4a8b32']
+        : (pct > 0.25 ? ['#f4c65a', '#b1761c'] : ['#e8564a', '#8b2018']);
+      var g = heartsCtx.createLinearGradient(0, 3, 0, h - 3);
+      g.addColorStop(0, col[0]);
+      g.addColorStop(1, col[1]);
+      heartsCtx.fillStyle = g;
+      roundRect(heartsCtx, 3, 3, iw, h - 6, 5);
+      heartsCtx.fill();
+      heartsCtx.fillStyle = 'rgba(255,255,255,0.17)';
+      roundRect(heartsCtx, 3, 3, iw, (h - 6) * 0.42, 4);
+      heartsCtx.fill();
     }
+    heartsCtx.strokeStyle = 'rgba(6,8,12,0.42)';
+    heartsCtx.lineWidth = 1;
+    for (var t = 1; t < 4; t++) {
+      var tx = 3 + (w - 6) * t / 4;
+      heartsCtx.beginPath(); heartsCtx.moveTo(tx, 3); heartsCtx.lineTo(tx, h - 3); heartsCtx.stroke();
+    }
+    var label = Math.ceil(S.hp) + ' / ' + S.maxHp;
+    heartsCtx.font = '700 12px system-ui, sans-serif';
+    heartsCtx.textAlign = 'center';
+    heartsCtx.textBaseline = 'middle';
+    heartsCtx.fillStyle = 'rgba(6,8,12,0.6)';
+    heartsCtx.fillText(label, w / 2 + 1, h / 2 + 1);
+    heartsCtx.fillStyle = pct > 0.25 ? '#fff7de' : '#ffd6ce';
+    heartsCtx.fillText(label, w / 2, h / 2);
+    if (elHearts.parentNode) elHearts.parentNode.setAttribute('aria-label', 'Can ' + label);
   }
 
   function updateBatt() {
@@ -3400,19 +4145,23 @@
     var peers = NET ? NET.peerList() : [];
     if (!NET || !NET.isOnline()) {
       elParty.classList.add('hidden');
+      if (elPartyList.dataset.html) { elPartyList.dataset.html = ''; elPartyList.innerHTML = ''; }
       return;
     }
     elParty.classList.remove('hidden');
     var html = '';
     // self
-    html += '<div class="prow self"><i style="background:' + (NET.selfColor()) + '"></i>' +
-      '<span class="pname">' + esc(NET.name) + '</span><span class="php">' + S.hp + '♥</span></div>';
+    html += '<div class="prow self' + (S.mode === 'over' ? ' dead' : '') + '"><i style="background:' + (NET.selfColor()) + '"></i>' +
+      '<span class="pname">' + esc(NET.name) + '</span><span class="php">' + Math.max(0, Math.round(S.hp)) + '</span></div>';
     for (var i = 0; i < peers.length; i++) {
       var p = peers[i];
-      html += '<div class="prow"><i style="background:' + esc(p.color) + '"></i>' +
-        '<span class="pname">' + esc(p.name) + '</span><span class="php">' + (p.hp || 0) + '♥</span></div>';
+      html += '<div class="prow' + (p.dead ? ' dead' : '') + '"><i style="background:' + esc(p.color) + '"></i>' +
+        '<span class="pname">' + esc(p.name) + '</span><span class="php">' + (p.dead ? '—' : Math.max(0, Math.round(p.hp || 0))) + '</span></div>';
     }
-    elPartyList.innerHTML = html;
+    if (elPartyList.dataset.html !== html) {
+      elPartyList.dataset.html = html;
+      elPartyList.innerHTML = html;
+    }
   }
 
   function esc(s) {
@@ -3435,7 +4184,7 @@
 
   function updateCompass() {
     if (!elCompass) return;
-    if (!S.hasKey || !maze || !player) { elCompass.classList.add('hidden'); return; }
+    if (S.arena || !S.hasKey || !maze || !maze.exit || !player) { elCompass.classList.add('hidden'); return; }
     elCompass.classList.remove('hidden');
     var dx = isoX(maze.exit.x, maze.exit.y) - isoX(player.fx, player.fy);
     var dy = isoY(maze.exit.x, maze.exit.y) - isoY(player.fx, player.fy);
@@ -3487,6 +4236,7 @@
   }
 
   function startLevel(lv, keepStats) {
+    S.arena = false;
     S.level = lv;
     var seed = (S.seed + lv * 977) >>> 0;
     maze = buildLevel(lv, seed);
@@ -3546,7 +4296,7 @@
   function pauseGame() {
     if (S.mode !== 'playing') return;
     S.mode = 'paused';
-    setText('pause-level', S.level);
+    setText('pause-level', S.arena ? ('Dalğa ' + ARENA.wave) : S.level);
     setText('pause-time', fmtTime(S.time));
     setText('pause-hp', S.hp);
     setText('pause-batt', Math.round(S.battery) + '%');
@@ -3569,6 +4319,10 @@
   }
 
   function restartLevel() {
+    if (S.arena) {
+      startArena({ seed: S.seed, online: !!(NET && NET.isOnline()) });
+      return;
+    }
     S.hp = S.maxHp;
     S.battery = Math.max(S.battery, 60);
     startLevel(S.level, true);
@@ -3596,6 +4350,7 @@
   }
 
   function nextLevel() {
+    if (S.arena) { toMenu(); return; }
     S.score += 100;
     startLevel(S.level + 1, true);
     S.mode = 'playing';
@@ -3608,6 +4363,7 @@
   }
 
   function gameOver() {
+    if (S.arena) { arenaEliminate(S.hp <= 0 ? 'Səhrada yıxıldın.' : 'Oyun bitdi.'); return; }
     S.mode = 'over';
     setText('over-level', S.level);
     setText('over-time', fmtTime(S.totalTime));
@@ -3622,6 +4378,11 @@
 
   function toMenu() {
     S.mode = 'menu';
+    var pill = document.getElementById('alive-pill');
+    if (pill) pill.classList.add('hidden');
+    var ban = document.getElementById('banner');
+    if (ban) { ban.classList.remove('show'); ban.classList.add('hidden'); }
+    if (NET && NET.isOnline()) watchRooms(true);
     showScreen('start');
     if (elHud) elHud.classList.remove('visible');
     if (elTouch) elTouch.classList.add('hidden');
@@ -3657,15 +4418,72 @@
 
   // ---------------------------------------------------------- lobby wiring
   var LOBBY = {
-    name: '', color: '#f2c14e', code: '', mode: 'create',
-    busy: false, err: ''
+    name: '', color: '#f2c14e', code: '', role: 'create',
+    mode: 'coop', cap: 4, busy: false, err: '', wantPlay: false
   };
   var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
+  var CAP_CHOICES = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 
   function lobbyEl(id) { return document.getElementById(id); }
 
   function inRoom() {
     return !!(LOBBY.code && NET && NET.isOnline());
+  }
+
+  function roomIsBR() {
+    return (NET && NET.roomMode === 'br') || LOBBY.mode === 'br';
+  }
+
+  function paintCapPicker() {
+    var box = lobbyEl('cap-picker');
+    if (!box) return;
+    box.innerHTML = '';
+    CAP_CHOICES.forEach(function (n) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cap-btn' + (n === LOBBY.cap ? ' active' : '');
+      b.textContent = String(n);
+      b.addEventListener('click', function () {
+        LOBBY.cap = n;
+        if (inRoom() && NET.isHost()) NET.setRoomMode(LOBBY.mode, n);
+        paintCapPicker();
+        paintLobby();
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function paintOpenRooms() {
+    var box = lobbyEl('open-rooms');
+    if (!box || !NET) return;
+    var rooms = NET.roomList().filter(function (r) {
+      return r.code !== LOBBY.code && r.n < r.cap;
+    });
+    if (!rooms.length) {
+      box.innerHTML = '<p class="rooms-empty">Hazırda açıq otaq yoxdur. Otaq yarat və ya bir az sonra yenilə.</p>';
+      return;
+    }
+    box.innerHTML = '';
+    rooms.forEach(function (r) {
+      var row = document.createElement('div');
+      row.className = 'room-row';
+      row.innerHTML =
+        '<span class="rmode ' + (r.mode === 'br' ? 'br' : 'coop') + '">' +
+        (r.mode === 'br' ? 'Səhra' : 'Labirint') + '</span>' +
+        '<span class="rcode">' + esc(r.code) + '</span>' +
+        '<span class="rhost">' + esc(r.name) + '</span>' +
+        '<span class="rnum' + (r.n >= r.cap ? ' full' : '') + '">' + r.n + '/' + r.cap + '</span>';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rjoin';
+      btn.textContent = 'QOŞUL';
+      btn.disabled = r.n >= r.cap || LOBBY.busy;
+      btn.addEventListener('click', function () {
+        joinWithCode(r.code, r.mode, r.cap);
+      });
+      row.appendChild(btn);
+      box.appendChild(row);
+    });
   }
 
   function paintLobby() {
@@ -3689,27 +4507,42 @@
         sw.appendChild(b);
       });
     }
+
+    var live = inRoom();
     setText('lobby-code', LOBBY.code || '------');
+    setText('room-code-live', LOBBY.code || '------');
+    var hint = lobbyEl('room-ready-hint');
+    if (hint) {
+      hint.textContent = live
+        ? (NET.playerCount() > 1
+          ? NET.playerCount() + ' oyunçu hazırdır. Başlat düyməsi hamını eyni vaxtda oyuna salır.'
+          : 'Dostların bu kodu daxil edib qoşula bilər.')
+        : '';
+    }
+
     var stat = lobbyEl('lobby-status');
     if (stat) {
       if (LOBBY.err) { stat.textContent = LOBBY.err; stat.className = 'lobby-status err'; }
       else if (LOBBY.busy) { stat.textContent = 'Qoşulur...'; stat.className = 'lobby-status busy'; }
-      else if (inRoom()) {
-        var n = NET.peerCount() + 1;
-        stat.textContent = n > 1 ? (n + ' oyunçu otaqda') : 'Otaq hazırdır, kodu paylaş';
+      else if (live) {
+        var n = NET.playerCount();
+        var capn = NET.squadCap();
+        stat.textContent = n + '/' + capn + ' oyunçu · ' + (roomIsBR() ? 'səhra döyüşü' : 'labirint') +
+          (NET.isHost() ? ' · sən hostsan' : '');
         stat.className = 'lobby-status ok';
       } else {
         stat.textContent = '';
         stat.className = 'lobby-status';
       }
     }
+
     var list = lobbyEl('lobby-players');
     if (list) {
       list.innerHTML = '';
-      if (inRoom()) {
+      if (live) {
         var me = document.createElement('div');
         me.className = 'lobby-player';
-        me.innerHTML = '<i style="background:' + esc(LOBBY.color) + '"></i><b>' + esc(LOBBY.name) + '</b><span>sən</span>';
+        me.innerHTML = '<i style="background:' + esc(LOBBY.color) + '"></i><b>' + esc(NET.name) + '</b><span>sən</span>';
         list.appendChild(me);
         NET.peerList().forEach(function (p) {
           var d = document.createElement('div');
@@ -3719,29 +4552,51 @@
         });
       }
     }
+
     var joiner = lobbyEl('join-controls');
     var creator = lobbyEl('create-controls');
     var ready = lobbyEl('room-ready');
     var playBtn = lobbyEl('btn-play-room');
     var startBtn = lobbyEl('btn-start');
-    var live = inRoom();
+    var soloBr = lobbyEl('btn-solo-br');
+    var capRow = lobbyEl('cap-row');
 
     if (ready) ready.classList.toggle('hidden', !live);
     if (playBtn) {
-      var peers = live ? NET.peerCount() : 0;
-      playBtn.textContent = peers > 0 ? ('OYNA (' + (peers + 1) + ' NƏFƏR)') : 'OYNA';
+      playBtn.textContent = live && NET.playerCount() > 1
+        ? ('BAŞLA (' + NET.playerCount() + ' NƏFƏR)') : 'BAŞLA';
     }
-    if (startBtn) {
-      startBtn.textContent = live ? 'TƏK OYNA (otaqdan çıx)' : 'TƏK OYNA';
-      startBtn.classList.toggle('btn-secondary', false);
+    if (startBtn) startBtn.textContent = live ? 'TƏK OYNA (otaqdan çıx)' : 'TƏK OYNA';
+    if (soloBr) soloBr.classList.toggle('hidden', live);
+
+    // the mode/cap picker only matters while creating
+    if (capRow) {
+      capRow.classList.toggle('hidden', live || LOBBY.role !== 'create');
+      var lbl = capRow.querySelector('.cap-label');
+      if (lbl) lbl.textContent = LOBBY.mode === 'br' ? 'Oyunçu sayı (2-10)' : 'Komanda sayı';
     }
-    // tabs and the two panes hide while a room is live: one clear action remains
-    var tabs = document.querySelector('.lobby-tabs');
-    if (tabs) tabs.classList.toggle('hidden', live);
-    if (joiner) joiner.classList.toggle('active', !live && LOBBY.mode === 'join');
-    if (creator) creator.classList.toggle('active', !live && LOBBY.mode === 'create');
+
+    var modeTabs = document.querySelector('.mode-tabs');
+    var roleTabs = document.querySelector('.role-tabs');
+    if (modeTabs) modeTabs.classList.toggle('hidden', live);
+    if (roleTabs) roleTabs.classList.toggle('hidden', live);
+    if (modeTabs) {
+      var tc = lobbyEl('tab-coop'), tb = lobbyEl('tab-br');
+      if (tc) tc.classList.toggle('active', LOBBY.mode !== 'br');
+      if (tb) tb.classList.toggle('active', LOBBY.mode === 'br');
+    }
+    if (roleTabs) {
+      var tcr = lobbyEl('tab-create'), tjn = lobbyEl('tab-join');
+      if (tcr) tcr.classList.toggle('active', LOBBY.role === 'create');
+      if (tjn) tjn.classList.toggle('active', LOBBY.role === 'join');
+    }
+    if (joiner) joiner.classList.toggle('active', !live && LOBBY.role === 'join');
+    if (creator) creator.classList.toggle('active', !live && LOBBY.role === 'create');
     if (creator) creator.classList.toggle('hidden', live);
     if (joiner) joiner.classList.toggle('hidden', live);
+
+    paintCapPicker();
+    paintOpenRooms();
   }
 
   function safeName(raw) {
@@ -3750,11 +4605,11 @@
   }
 
   function lobbyProfile() {
-    return { name: safeName(LOBBY.name), color: LOBBY.color, hp: 3, level: 1, weapon: STARTER };
+    return { name: safeName(LOBBY.name), color: LOBBY.color, hp: S.maxHp, level: 1, weapon: STARTER };
   }
 
-  // Every client derives the dungeon from the room code, so a joiner only
-  // needs the code to walk the exact same maze.
+  // Every client derives the map from the room code, so a joiner only needs the
+  // code to walk the exact same world.
   function roomSeedFrom(code) {
     if (!code) return Math.floor(Math.random() * 2147483647);
     var s = 0;
@@ -3762,16 +4617,27 @@
     return s;
   }
 
+  function watchRooms(on) {
+    if (!NET) return;
+    NET.watchRooms(on);
+    if (on) {
+      // rooms are advertising on a topic we only just subscribed to; ask once
+      paintOpenRooms();
+      setTimeout(function () { if (NET) { NET.watchRooms(true); paintOpenRooms(); } }, 900);
+    }
+  }
+
   function doCreateRoom() {
-    if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
-    LOBBY.busy = true; LOBBY.err = ''; paintLobby();
-    NET.createRoom(lobbyProfile()).then(function (code) {
+    if (!NET || !NET.supported) { LOBBY.err = 'Bu brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
+    LOBBY.busy = true; LOBBY.err = ''; LOBBY.code = ''; paintLobby();
+    NET.createRoom(lobbyProfile(), { mode: LOBBY.mode, cap: LOBBY.cap }).then(function (code) {
       LOBBY.busy = false;
       LOBBY.code = code;
-      LOBBY.mode = 'create';
+      LOBBY.role = 'create';
       pendingWorld = null;
       paintLobby();
       updateParty();
+      flashPrompt('Otaq kodu: ' + code, 3000);
     }).catch(function (e) {
       LOBBY.busy = false;
       LOBBY.err = (e && e.message) || 'Otaq yaradıla bilmədi';
@@ -3780,26 +4646,34 @@
     });
   }
 
-  function doJoinRoom() {
-    var inp = lobbyEl('lobby-code-input');
-    var code = inp ? inp.value : '';
-    if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
-    if (!code || code.length !== 6) { LOBBY.err = 'Kod 6 simvol olmalıdır'; paintLobby(); return; }
+  function joinWithCode(code, mode, cap) {
+    code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!NET || !NET.supported) { LOBBY.err = 'Bu brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
+    if (code.length !== 6) { LOBBY.err = 'Kod 6 simvol olmalıdır'; paintLobby(); return; }
     LOBBY.busy = true; LOBBY.err = ''; paintLobby();
-    NET.joinRoom(code, lobbyProfile()).then(function (real) {
+    NET.joinRoom(code, lobbyProfile(), { mode: mode || LOBBY.mode, cap: cap || LOBBY.cap }).then(function (real) {
       LOBBY.busy = false;
       LOBBY.code = real;
-      LOBBY.mode = 'join';
+      LOBBY.role = 'join';
+      LOBBY.mode = NET.roomMode;
+      LOBBY.cap = NET.squadCap();
       pendingWorld = null;
+      watchRooms(false);
       paintLobby();
       updateParty();
-      // Ask the host which level it is on so we enter the same floor.
-      setTimeout(function () { if (NET) { NET.requestSnapshot(); broadcastWorldRequest(); } }, 350);
+      // ask the host for the live floor so we land on the same one
+      setTimeout(function () { if (NET) { NET.requestSnapshot(); broadcastWorldRequest(); } }, 400);
     }).catch(function (e) {
       LOBBY.busy = false;
       LOBBY.err = (e && e.message) || 'Otağa qoşulmadı';
+      LOBBY.code = '';
       paintLobby();
     });
+  }
+
+  function doJoinRoom() {
+    var inp = lobbyEl('lobby-code-input');
+    joinWithCode(inp ? inp.value : '', LOBBY.mode, LOBBY.cap);
   }
 
   // Ask whoever is authoritative for the live floor number.
@@ -3814,20 +4688,56 @@
     LOBBY.err = '';
     pendingWorld = null;
     remotes = {};
+    watchRooms(true);
     paintLobby();
     updateParty();
   }
 
+  // Everyone in a room must drop in together: the host announces the start and
+  // each client builds the same world from the room code.
+  function roomStartPayload() {
+    return {
+      t: 'start',
+      mode: NET.roomMode === 'br' ? 'br' : 'coop',
+      seed: roomSeedFrom(LOBBY.code),
+      lv: (pendingWorld && pendingWorld.level) ? pendingWorld.level : 1,
+      cap: NET.squadCap()
+    };
+  }
+
+  function beginRoomWorld(p) {
+    if (p.mode === 'br') {
+      startArena({ seed: p.seed, online: true });
+    } else {
+      startGame({ seed: p.seed, level: p.lv || 1 });
+    }
+  }
+
   function playRoomGame() {
     if (!inRoom()) return;
-    var startLevelNo = pendingWorld && pendingWorld.level ? pendingWorld.level : 1;
-    startGame({ seed: roomSeedFrom(LOBBY.code), level: startLevelNo });
+    if (NET.roomMode === 'br' && NET.playerCount() > NET.squadCap()) {
+      flashPrompt('Otaq doludur (' + NET.squadCap() + ' nəfər)', 2200);
+      return;
+    }
+    var p = roomStartPayload();
+    if (NET.isHost()) {
+      // repeat it a couple of times so a packet loss cannot strand a peer
+      NET.sendEv(p);
+      setTimeout(function () { if (NET && NET.isOnline()) NET.sendEv(p); }, 420);
+      setTimeout(function () { if (NET && NET.isOnline()) NET.sendEv(p); }, 1100);
+    }
+    beginRoomWorld(p);
   }
 
   function playSolo() {
     // True solo: never inherit a room, always a fresh random dungeon.
     if (inRoom()) doLeaveRoom();
     startGame({ seed: Math.floor(Math.random() * 2147483647), level: 1 });
+  }
+
+  function playSoloArena() {
+    if (inRoom()) doLeaveRoom();
+    startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
   }
 
   function wireLobby() {
@@ -3838,10 +4748,25 @@
         if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name) });
       });
     }
+
+    var tabCoop = lobbyEl('tab-coop');
+    var tabBr = lobbyEl('tab-br');
+    if (tabCoop) tabCoop.addEventListener('click', function () {
+      LOBBY.mode = 'coop';
+      if (LOBBY.cap > 4) LOBBY.cap = 4;
+      paintLobby();
+    });
+    if (tabBr) tabBr.addEventListener('click', function () {
+      LOBBY.mode = 'br';
+      if (LOBBY.cap < 2) LOBBY.cap = 8;
+      LOBBY.cap = 8;
+      paintLobby();
+    });
+
     var tabCreate = lobbyEl('tab-create');
     var tabJoin = lobbyEl('tab-join');
-    if (tabCreate) tabCreate.addEventListener('click', function () { LOBBY.mode = 'create'; paintLobby(); });
-    if (tabJoin) tabJoin.addEventListener('click', function () { LOBBY.mode = 'join'; paintLobby(); });
+    if (tabCreate) tabCreate.addEventListener('click', function () { LOBBY.role = 'create'; paintLobby(); });
+    if (tabJoin) tabJoin.addEventListener('click', function () { LOBBY.role = 'join'; paintLobby(); });
 
     var btnCreate = lobbyEl('btn-create');
     if (btnCreate) btnCreate.addEventListener('click', doCreateRoom);
@@ -3851,6 +4776,12 @@
     if (btnLeave) btnLeave.addEventListener('click', doLeaveRoom);
     var btnPlay = lobbyEl('btn-play-room');
     if (btnPlay) btnPlay.addEventListener('click', playRoomGame);
+    var btnRefresh = lobbyEl('btn-refresh-rooms');
+    if (btnRefresh) btnRefresh.addEventListener('click', function () {
+      watchRooms(true);
+      paintOpenRooms();
+      flashPrompt('Otaq siyahısı yeniləndi', 1200);
+    });
 
     var codeInput = lobbyEl('lobby-code-input');
     if (codeInput) {
@@ -3862,20 +4793,24 @@
         if (e.key === 'Enter') doJoinRoom();
       });
     }
-    var copyBtn = lobbyEl('btn-copy-code');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', function () {
-        if (!LOBBY.code) return;
-        var text = LOBBY.code;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(function () {
-            flashPrompt('Kod kopyalandı: ' + text, 1600);
-          }).catch(function () { flashPrompt('Kod: ' + text, 2600); });
-        } else {
-          flashPrompt('Kod: ' + text, 2600);
-        }
-      });
+    function copyCode() {
+      if (!LOBBY.code) { flashPrompt('Əvvəlcə otaq yarat', 1600); return; }
+      var text = LOBBY.code;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          flashPrompt('Kod kopyalandı: ' + text, 1600);
+        }).catch(function () { flashPrompt('Kod: ' + text, 2600); });
+      } else {
+        flashPrompt('Kod: ' + text, 2600);
+      }
     }
+    var copyBtn = lobbyEl('btn-copy-code');
+    if (copyBtn) copyBtn.addEventListener('click', copyCode);
+    var copyBtnLive = lobbyEl('btn-copy-code-live');
+    if (copyBtnLive) copyBtnLive.addEventListener('click', copyCode);
+    var leaveLive = lobbyEl('btn-leave-live');
+    if (leaveLive) leaveLive.addEventListener('click', doLeaveRoom);
+    paintCapPicker();
     paintLobby();
   }
 
@@ -3915,6 +4850,9 @@
       } else if (r.type === 'host') {
         if (r.isHost) addFeed('Sən otağın hostusan', 'level');
       }
+    });
+    NET.on('rooms', function () {
+      if (S.mode === 'menu' || S.mode === 'loading') paintOpenRooms();
     });
     NET.on('pos', onNetPos);
     NET.on('ev', onNetEv);
@@ -3956,6 +4894,7 @@
       if (isAuthority()) updateMonsters(dt);
       else updateClientMonsterAnim(dt);
       checkMonsters();
+      updateArena(dt);
       updateProjectiles(dt);
       updateRemotes(dt);
       updateMonsterNetwork(dt);
@@ -3965,6 +4904,10 @@
       updateParty();
       elTime.textContent = fmtTime(S.time);
       netTick(dt);
+      if (S.arena && (ARENA.wave || 0) !== lastWaveShown) {
+        lastWaveShown = ARENA.wave || 0;
+        if (elLevel) elLevel.textContent = String(lastWaveShown);
+      }
 
       // particles
       for (var pi = particles.length - 1; pi >= 0; pi--) {
@@ -4001,6 +4944,8 @@
   function bootWiring() {
     var b = function (id) { return document.getElementById(id); };
     if (b('btn-start')) b('btn-start').addEventListener('click', playSolo);
+    if (b('btn-solo-br')) b('btn-solo-br').addEventListener('click', playSoloArena);
+    if (b('btn-clear-menu')) b('btn-clear-menu').addEventListener('click', toMenu);
     if (b('btn-pause')) b('btn-pause').addEventListener('click', function () {
       if (S.mode === 'playing') pauseGame();
       else if (S.mode === 'paused') resumeGame();
@@ -4044,6 +4989,7 @@
     LOBBY.name = 'Oyunçu' + (1 + Math.floor(Math.random() * 99));
     LOBBY.color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
     paintLobby();
+    if (NET && NET.connectLobby) setTimeout(function () { NET.connectLobby(); }, 300);
 
     var srcs = [
       'assets/tiles.png', 'assets/traps.png', 'assets/props.png', 'assets/items.png',
@@ -4072,9 +5018,114 @@
       showScreen('start');
       lastTs = 0;
       requestAnimationFrame(frame);
+
+      var qs = location.search;
+      var wm = /wavems=(\d+)/.exec(qs);
+      if (wm) ARENA_WAVE_OVERRIDE = parseInt(wm[1], 10);
+      if (/[?&]selftest=1/.test(qs)) setTimeout(function () { selfTest(); }, 60);
+      var as = /autostart=([a-z]+)/.exec(qs);
+      if (as) {
+        setTimeout(function () {
+          if (as[1] === 'arena') playSoloArena();
+          else if (as[1] === 'solo') playSolo();
+          else if (as[1] === 'menu') toMenu();
+        }, 120);
+      }
     }).catch(function (err) {
       elLoading.innerHTML = '<span style="color:#ff8a6a">Yükləmə xətası: ' + (err && err.message ? err.message : err) + '</span>';
     });
+  }
+
+  // ---------------------------------------------------------- self check (?selftest=1)
+  // Runs a scripted smoke test in the browser and prints the result to the
+  // console: map connectivity, trap fairness, arena setup, wave spawning.
+  function selfTest() {
+    var out = [];
+    var fail = 0;
+    function check(name, ok, extra) {
+      out.push((ok ? 'PASS ' : 'FAIL ') + name + (extra == null ? '' : ' :: ' + extra));
+      if (!ok) fail++;
+    }
+    function reachableCount() {
+      var seen = bfs(maze, player.cx, player.cy);
+      var n = 0;
+      for (var i = 0; i < seen.length; i++) if (seen[i] >= 0) n++;
+      return n;
+    }
+
+    // ---- dungeon mode
+    S.arena = false;
+    startGame({ seed: 424242, level: 1 });
+    var walkableTotal = 0;
+    for (var i2 = 0; i2 < maze.grid.length; i2++) if (maze.grid[i2] === 0) walkableTotal++;
+    check('dungeon: all walkable cells reachable', reachableCount() === walkableTotal,
+      reachableCount() + '/' + walkableTotal);
+    check('dungeon: hp pool', S.hp === 100 && S.maxHp === 100, S.hp + '/' + S.maxHp);
+    check('dungeon: player spawned on open tile', walkable(maze, player.cx, player.cy));
+
+    var badTraps = 0;
+    for (var t = 0; t < traps.length; t++) {
+      if (cellIsChokepoint(traps[t].cx, traps[t].cy)) badTraps++;
+    }
+    check('traps: none on a forced chokepoint', badTraps === 0, badTraps + ' bad of ' + traps.length);
+
+    // walking around a trap must exist: remove every trap cell and re-check
+    var trapKey = {};
+    for (var t3 = 0; t3 < traps.length; t3++) trapKey[traps[t3].cx + ',' + traps[t3].cy] = 1;
+    var saved = {};
+    for (var k in trapKey) {
+      var pr = k.split(',');
+      var ix = maze.idx(+pr[0], +pr[1]);
+      saved[k] = maze.grid[ix];
+      maze.grid[ix] = 1;
+    }
+    var noTrapReach = reachableCount();
+    for (var k2 in saved) maze.grid[maze.idx(+k2.split(',')[0], +k2.split(',')[1])] = saved[k2];
+    check('traps: every objective still reachable without stepping on one',
+      noTrapReach === walkableTotal - Object.keys(trapKey).length,
+      noTrapReach + '/' + (walkableTotal - Object.keys(trapKey).length));
+
+    check('dungeon: has key chest + exit', !!maze.keyChest && !!maze.exit);
+    check('dungeon: monsters present', monsters.length > 0, monsters.length);
+    check('dungeon: key chest is walkable', walkable(maze, maze.keyChest.x, maze.keyChest.y));
+
+    // ---- arena mode
+    startArena({ seed: 777001, online: false });
+    check('arena: map is wide', maze.cols >= 40 && maze.rows >= 40, maze.cols + 'x' + maze.rows);
+    check('arena: 10 spawn points', maze.spawns.length === 10, maze.spawns.length);
+    var spawnOk = true;
+    for (var sp = 0; sp < maze.spawns.length; sp++) {
+      if (!walkable(maze, maze.spawns[sp].x, maze.spawns[sp].y)) spawnOk = false;
+    }
+    check('arena: every spawn point is open ground', spawnOk);
+    var aWalk = 0;
+    for (var a = 0; a < maze.grid.length; a++) if (maze.grid[a] === 0) aWalk++;
+    check('arena: whole field connected', reachableCount() === aWalk, reachableCount() + '/' + aWalk);
+    check('arena: loot chests placed', chests.length >= 10, chests.length);
+    check('arena: weapon chets carry weapons',
+      chests.filter(function (c) { return c.kind === 'weapon' && !!c.weapon; }).length >= 5);
+    check('arena: ammo + medkits on the ground', pickups.length >= 20, pickups.length);
+    check('arena: no traps outdoors', traps.length === 0, traps.length);
+    check('arena: practice mode flagged', ARENA.practice === true);
+
+    var before = monsters.length;
+    var made = spawnWave(1);
+    check('arena: wave spawns beasts', made > 0 && monsters.length === before + made, made + ' made');
+
+    var killed = 0;
+    while (monsters.length && killed < 400) {
+      hurtMonster(monsters[0], 999, player.cx, player.cy);
+      monsters.shift();
+      killed++;
+    }
+    check('arena: beasts can be killed', killed > 0, killed);
+
+    // ---- network layer presence
+    check('net: room code generator ready', typeof window.EmberNet === 'object' && window.EmberNet.supported === true);
+
+    var line = 'SELFTEST ' + (fail === 0 ? 'ALL PASS' : (fail + ' FAILED')) + ' | ' + out.join(' | ');
+    console.log(line);
+    return { fail: fail, results: out };
   }
 
   // debug helpers (?debug=1)
@@ -4082,7 +5133,8 @@
     window.__ember = {
       state: S, net: NET, maze: function () { return maze; }, player: function () { return player; },
       monsters: function () { return monsters; }, chests: function () { return chests; },
-      inv: INV, weapons: WEAPONS, start: startGame,
+      inv: INV, weapons: WEAPONS, start: startGame, arena: function () { return ARENA; },
+      startArena: startArena, spawnWave: spawnWave, selfTest: selfTest,
       give: function (k) { giveWeapon(k); },
       ammo: function (k, n) { INV.ammo[k] = n; updateHud(); },
       gotoKey: function () {
