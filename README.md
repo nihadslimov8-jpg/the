@@ -1,27 +1,38 @@
-# Ember Labyrinth
+# Ember Labyrinth — Zindan Labirinti
 
-Qaranlıq zindanda keçən, tam **statik** (backend-siz) labirint oyunu. Render.com **Static Site**
-üzərində əlavə konfiqurasiya olmadan işləyir.
+Qaranlıq zindanda keçən, tam **statik** (backend-siz) piksel-labirint oyunu. Bütün qrafika
+istifadəçinin təqdim etdiyi sprite sheet-lərdən kəsilmiş real piksel-art atlaslarıdır.
 
 ## Layihə
 - **Ad**: Ember Labyrinth
-- **Məqsəd**: Başlanğıcdan başlayıb qızıl açarı tapmaq və labirintin çıxış qapısına çatmaq.
-- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D). Heç bir framework, build addımı,
-  Node.js server, API, WebSocket və ya backend yoxdur.
+- **Məqsəd**: Fənər batareyası bitməzdən əvvəl sandıqdan qızıl açarı tap, qara quşlardan qaç
+  və çıxış qapısına çat.
+- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D). Framework, build addımı, Node.js server,
+  API, WebSocket və backend yoxdur.
 
 ## İşləyən funksiyalar
-- Sonsuz sayda avtomatik generasiya olunan labirint (recursive backtracker + əlavə keçidlər).
-- Hər mərhələdə **növbəti labirint əvvəlcədən hazırlanır** — mərhələ keçidi ani olur.
-- Məşəl işığı: istiqamətə baxan konus + ətraf işıq, titrəyən alov, qaranlıq örtüyü.
-- Düşmənlər (canavar / hörümçək / xəyal) sərbəst gəzir, yaxınlaşdıqda təqib edir; qaranlıqda
-  gözləri görünür.
-- Can sistemi (3 ürək), toxunulmazlıq müddəti, ekran silkələnməsi.
-- Qızıl açar toplanır → çıxış qapısı açılır → kompas çıxışı göstərir.
-- Mərhələ keçəndə labirint böyüyür və düşmən sayı artır.
-- Səs: Web Audio ilə prosedural effektlər (fayl tələb etmir), M düyməsi ilə aç/bağla.
-- Klaviatura + mobil toxunma idarəsi.
-- **URL heç vaxt dəyişmir** — bütün ekranlar (menyu, fasilə, keçid, oyun sonu) eyni səhifədə
-  overlay kimi göstərilir; heç bir naviqasiya/router yoxdur.
+- Sonsuz avtomatik generasiya olunan labirint (recursive backtracker + əlavə keçidlər), hər
+  mərhələdə daha böyük.
+- Növbəti labirint əvvəlcədən hazırlanır — keçid ani olur.
+- **Real piksel-art atlazları** (tiles, player, monsters, props, items, traps, ui) — hamısı
+  verilmiş sprite sheet-lərdən avtomatik kəsilmiş, fon və yanlış işıq haloları təmizlənmiş.
+- **Fənər işığı sistemi**: istiqamətə baxan konus + baş lampası halosu, titrəyən alov effekti,
+  multiply qaranlıq maskası, ikinci pəncərədə (light canvas) hesablanır.
+- **Batareya mexaniki**: fənər enerjisi tədricən azalır, işıq radiusu kiçilir, HUD-da batareya
+  ikonu (full/mid/low/dead) göstərilir; batareya yığılır.
+- **Qara quş (raven) düşmənləri**: 4 animasiya halı (idle / chase / attack / death), təqib AI,
+  qaranlıqda gözləri parlayır.
+- **Sandıqlar**: qızıl açar sandığı + bonus sandıqlar (qızıl/batareya/can). `E` ilə açılır,
+  yaxınlıqda avtomatik işarə çıxır.
+- **Tələlər**: tikan tələləri (təkrar işləyir), can sistemi, toxunulmazlıq, ekran silkələnməsi,
+  qırmızı işıq flaşı.
+- **Toplanan əşyalar**: batareya, qızıl sikkə, can iksiri.
+- **Dekorativ props**: barrel, sandıq, sütun, heykəl, brazyer (real işıq verir), kəllə, sümük,
+  hörümçək toru, mamır, su gölməçəsi.
+- Kompas: açar tapıldıqda çıxışın istiqamətini göstərir.
+- Səs: Web Audio ilə prosedural effektlər. `M` ilə aç/bağla.
+- Klaviatura + mobil toxunma D-pad (E düyməsi ilə birlikdə).
+- **URL heç vaxt dəyişmir** — bütün ekranlar overlay-dir, router yoxdur.
 
 ## İdarəetmə
 | Hərəkət | Düymələr |
@@ -30,6 +41,7 @@ Qaranlıq zindanda keçən, tam **statik** (backend-siz) labirint oyunu. Render.
 | Geri | `S` / `↓` |
 | Sola | `A` / `←` |
 | Sağa | `D` / `→` |
+| Sandıq aç | `E` / `Enter` |
 | Fasilə | `Esc` |
 | Səs | `M` |
 | Mərhələni yenidən | `R` |
@@ -37,23 +49,34 @@ Qaranlıq zindanda keçən, tam **statik** (backend-siz) labirint oyunu. Render.
 ## Fayl strukturu
 ```
 index.html          # bütün ekranlar (menyu / oyun / fasilə / keçid / oyun sonu)
-styles.css          # UI, HUD, ekranlar, responsiv
-game.js             # labirint generasiyası, render, işıq, düşmən AI, səs
-assets/tiles.png    # 9x5 tile atlası (96px hücrə)
-assets/player.png   # 4 istiqamət x 6 kadr (96px hücrə)
-assets/monsters.png # 3 düşmən tipi x 3 kadr (96px hücrə)
-assets/items.png    # açar, qapı, portal, dekor (96px hücrə)
-assets/items.json   # item atlas koordinatları
+styles.css          # UI, HUD, ekranlar, responsiv, toxunma D-pad
+game.js             # labirint generasiyası, render, işıq/batareya, düşmən AI, sandıqlar, səs
+assets/tiles.png    # döşəmə + divar + qapılar (128px hücrə, 8x3)
+assets/traps.png    # tikan / quyu / qaz tələləri (8x1)
+assets/props.png    # dekor props (8x4)
+assets/items.png    # açar, sandıq, batareya, iksir, kompas, sikkə (8x3)
+assets/player.png   # 4 istiqamət x 6 kadr (128px hücrə, 6x4)
+assets/monsters.png # qara quş: idle/chase/attack/death x 4 kadr (4x4)
+assets/ui.png       # HUD ikonları: ürək, batareya, açar, slot, kompas (64px hücrə, 8x3)
+assets/atlas.json   # atlas ölçüləri
+tools/              # sprite sheet-lərdən atlasları yenidən quran Python skriptləri
+```
+
+### Qrafikanı yenidən qurmaq
+Sprite sheet-lər `tools/sheets/` içindədir; atlasları yenidən yığmaq üçün:
+```bash
+python3 tools/slice_sheets.py walls miner raven items1 traps props items2 ui
+python3 tools/pack.py
 ```
 
 ## Render.com-da deploy
 1. Repo-nu Render-ə qoşun → **New → Static Site**.
 2. **Publish Directory**: `.` (repo kökü) — build command boş qalır.
-3. Deploy. Custom Domain + HTTPS avtomatik işləyir (statik hosting).
+3. Deploy. HTTPS avtomatik işləyir.
 
-`render.yaml` faylı da əlavə olunub (infrastructure-as-code ilə avtomatik tanınır).
+`render.yaml` faylı da əlavə olunub (infrastructure-as-code).
 
 ## Deploy statusu
-- **Platform**: Render Static Site (backend yoxdur)
+- **Platform**: Render Static Site (backend yoxdur) / istənilən statik host
 - **Status**: ✅ Hazır
 - **Son yenilənmə**: 2026-12-12

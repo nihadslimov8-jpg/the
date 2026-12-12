@@ -1,0 +1,27 @@
+{
+ "cell": 128,
+ "tiles": {
+  "cols": 8,
+  "rows": 3
+ },
+ "traps": {
+  "cols": 8,
+  "rows": 1
+ },
+ "props": {
+  "cols": 8,
+  "rows": 4
+ },
+ "items": {
+  "cols": 8,
+  "rows": 3
+ },
+ "player": {
+  "cols": 6,
+  "rows": 4
+ },
+ "monsters": {
+  "cols": 4,
+  "rows": 4
+ }
+}
