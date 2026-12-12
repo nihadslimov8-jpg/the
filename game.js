@@ -160,7 +160,7 @@
   // ---------------------------------------------------------- profile / shop
   // Gold and unlocks survive a refresh; everything else is per-run.
   var SAVE_KEY = 'sonzona.save.v1';
-  var SAVE = { gold: 0, owned: {}, skin: 'miner', weapon: 'pickaxe', perk: 'none', runs: 0, wins: 0, best: 0 };
+  var SAVE = { gold: 0, owned: {}, skin: 'miner', weapon: 'pickaxe', perk: 'none', runs: 0, wins: 0, best: 0, bestWave: 0 };
   var SKINS = {
     miner: { name: 'Madənçi', row: 0, price: 0, desc: 'Fənərli kaska, köhnə karabin' },
     hazmat: { name: 'Kimyagər', row: 1, price: 450, desc: 'Qaz maskası, zəhərə davamlı' },
@@ -194,6 +194,7 @@
       if (typeof o.runs === 'number') SAVE.runs = o.runs;
       if (typeof o.wins === 'number') SAVE.wins = o.wins;
       if (typeof o.best === 'number') SAVE.best = o.best;
+      if (typeof o.bestWave === 'number') SAVE.bestWave = o.bestWave;
     } catch (e) { /* a corrupt save must never block the game */ }
   }
   function saveSave() {
@@ -248,7 +249,39 @@
     tiles: null, traps: null, props: null, items: null, player: null,
     monsters: null, ui: null, weapons: null, nature: null, ground: null,
     brGround: null, brBuild: null, brWalls: null, brNature: null,
-    brLoot: null, brWeapons: null, brUi: null, brHeroes: null, brGuns: null
+    brLoot: null, brWeapons: null, brUi: null, brHeroes: null, brGuns: null,
+    zombies: null, zItems: null, zProps: null
+  };
+  // Zombie sheet: 4 columns (idle, walk A, walk B, attack) x 4 rows (types).
+  var Z_SRC = 256;
+  var ZI = {
+    syringe: [0, 0], syringeDrip: [1, 0], syringeFull: [2, 0], vialBlue: [3, 0],
+    vialVax: [4, 0], vialRed: [5, 0], jarGreen: [6, 0], canister: [7, 0],
+    chainsaw: [0, 1], chainsawRed: [1, 1], batNail: [2, 1], batSpike: [3, 1],
+    hammer: [4, 1], machete: [5, 1], crowbar: [6, 1], pipe: [7, 1],
+    flameRifle: [0, 2], torchCan: [1, 2], molotovLit: [2, 2], molotov: [3, 2],
+    revolver: [4, 2], lantern: [5, 2], flashlight: [6, 2], clockwork: [7, 2],
+    beartrap: [0, 3], beartrapOpen: [1, 3], caltrops: [2, 3], barbedFence: [3, 3],
+    riotShield: [4, 3], gasmask: [5, 3], backpack: [6, 3], canisterBomb: [7, 3],
+    medbox: [0, 4], spray: [1, 4], geiger: [2, 4], bloodBag: [3, 4],
+    toolkit: [4, 4], syringes: [5, 4], mine: [6, 4], generator: [7, 4]
+  };
+  // Props sheet: 6 columns x 7 rows of scene dressing.
+  var ZP = {
+    barrelGreen: [0, 0], barrelRust: [1, 0], barrelLeak: [2, 0], barrelGrey: [3, 0],
+    barrelRed: [4, 0], barrelStack: [5, 0],
+    puddle: [0, 1], puddlePink: [1, 1], toxicTile: [2, 1], mushPatch: [3, 1],
+    slimeTile: [4, 1], slimeTile2: [5, 1],
+    barricade: [0, 2], boards: [1, 2], crate: [2, 2], stakes: [3, 2],
+    fenceBroken: [4, 2], concrete: [5, 2],
+    barbPost: [0, 3], wireRoll: [1, 3], wireCross: [2, 3], wireCross2: [3, 3],
+    wireGate: [4, 3], wireGateBroken: [5, 3],
+    grave: [0, 4], graveOpen: [1, 4], graveBones: [2, 4], skeleton: [3, 4],
+    coffin: [4, 4], coffinOpen: [5, 4],
+    signWarn: [0, 5], barrierTape: [1, 5], signTripod: [2, 5], flagBio: [3, 5],
+    signX: [4, 5], skullPole: [5, 5],
+    mushroom: [0, 6], toxicGrid: [1, 6], rubbleWall: [2, 6], sandbag: [3, 6],
+    rubbleMoss: [4, 6], toxicCanisters: [5, 6]
   };
   var TEX = { floor: [], brick: [], cap: [], dot: null, ground: [], wild: [] };
 
@@ -312,8 +345,11 @@
     coins: 0, kills: 0, time: 0, totalTime: 0, soundOn: true,
     seed: 1, goalEmbers: 0, embers: 0, score: 0,
     combo: 0, comboT: 0, dmgBonus: 0, blessings: 0,
-    arena: false, brWave: 0, brAlive: 0, brWon: false, brStart: 0
+    arena: false, zombie: false, armor: 0, zombieKills: 0,
+    brWave: 0, brAlive: 0, brWon: false, brStart: 0
   };
+  // which mode the retry button should relaunch
+  var lastMode = 'zombie';
 
   var maze = null, nextMaze = null, player = null;
   var monsters = [], pickups = [], chests = [], traps = [], props = [], lurkers = [];
@@ -1676,6 +1712,7 @@
 
   function drawMonsterSprite(m) {
     var x = isoX(m.fx, m.fy), y = isoY(m.fx, m.fy);
+    if (m.zombie) { drawZombieSprite(m, x, y); return; }
     var base = SRC * (m.type === 'charger' ? 0.82 : 0.9);
     var row = monsterRow(m);
     var col = Math.floor(m.anim) % 4;
@@ -1722,6 +1759,82 @@
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = '#e0563f';
       ctx.fillRect(bx, by, bw * clamp(m.hp / m.maxHp, 0, 1), bh);
+    }
+  }
+
+  // Zombies come from the 4x4 sheet: row = archetype, col = idle / walk A / walk B / attack.
+  // Walking cycles col 1 -> 2 -> 1 -> 0 (a real 4-frame shuffle), attack holds col 3.
+  function drawZombieSprite(m, x, y) {
+    if (!IMG.zombies) return;
+    var dead = m.state === 'dead';
+    var scl = 118 * (m.zScale || 1) * (dead ? 1 : 1);
+    var px = x - scl / 2;
+    var py = y - scl * 0.78;
+
+    // footfall bob keeps the walk readable at low frame counts
+    if (m.moving) py -= Math.abs(Math.sin(m.anim * 7)) * 2.6;
+
+    if (!dead) drawShadow(x, y + HH * 0.05, scl * 0.20, HH * 0.24, 0.42);
+
+    var row = clamp(m.zRow || 0, 0, 3);
+    var col;
+    if (dead) col = 0;
+    else if (m.state === 'strike' || m.state === 'windup') col = 3;
+    else if (m.moving) col = (Math.floor(m.anim * 5) % 2) ? 2 : 1;
+    else col = 0;
+
+    ctx.save();
+    if (dead) ctx.globalAlpha = clamp(1 - m.deadT / 620, 0, 1);
+    var flip = (m.dir === 'left');
+    if (flip) {
+      ctx.translate(x + scl / 2, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(IMG.zombies, col * Z_SRC, row * Z_SRC, Z_SRC, Z_SRC,
+        -scl / 2, py, scl, scl);
+    } else {
+      ctx.drawImage(IMG.zombies, col * Z_SRC, row * Z_SRC, Z_SRC, Z_SRC,
+        px, py, scl, scl);
+    }
+    if (m.hitFlash > 0.02) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = clamp(m.hitFlash * 0.75, 0, 0.8);
+      ctx.fillStyle = '#fff8dc';
+      ctx.fillRect(px, py, scl, scl);
+    }
+    ctx.restore();
+
+    if (dead) return;
+
+    // toxic zombies bleed a green haze, brutes glow red
+    var pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.004 + m.phase);
+    if (m.elite) {
+      drawGlow(x, y - scl * 0.3, scl * (0.46 + pulse * 0.1), '255,90,60', 0.30 + pulse * 0.16);
+    } else if (row === 3) {
+      drawGlow(x, y - scl * 0.28, scl * 0.34, '140,255,90', 0.20 + pulse * 0.12);
+    } else if (row === 0) {
+      // the miner's helmet lamp still burns
+      drawGlow(x + (flip ? -1 : 1) * scl * 0.12, y - scl * 0.62, scl * 0.16, '255,214,120', 0.34 + pulse * 0.14);
+    }
+
+    if (m.elite) {
+      ctx.save();
+      ctx.font = '800 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(255,150,110,0.95)';
+      ctx.fillText('NƏHƏNG ZOMBİ', x, py - 6);
+      ctx.restore();
+    }
+
+    if (m.hp < m.maxHp) {
+      var bw = m.elite ? 48 : 32, bh = m.elite ? 5 : 4;
+      var bx = x - bw / 2, by = py - (m.elite ? 10 : 5);
+      ctx.fillStyle = 'rgba(6,10,8,0.72)';
+      roundRect(ctx, bx, by, bw, bh, 2);
+      ctx.fill();
+      var frac = clamp(m.hp / m.maxHp, 0, 1);
+      ctx.fillStyle = frac > 0.5 ? '#8fe027' : (frac > 0.22 ? '#f2c14e' : '#e2453a');
+      roundRect(ctx, bx, by, bw * frac, bh, 2);
+      ctx.fill();
     }
   }
 
@@ -2907,11 +3020,12 @@
       m.deadT = 0;
       m.moving = false;
       S.kills++;
+      if (m.zombie) ZW.kills = (ZW.kills || 0) + 1;
       // kill streak: chaining kills keeps the swing heavier for a few seconds
       S.combo++;
       S.comboT = 5200;
-      var gold = m.elite ? 34 : 8;
-      var pts = m.elite ? 120 : 25;
+      var gold = m.zombie ? Math.max(3, Math.round(m.zGold || 5)) : (m.elite ? 34 : 8);
+      var pts = m.zombie ? (m.elite ? 160 : 30) : (m.elite ? 120 : 25);
       var dropCoin = m.elite || rf() < 0.30;
       S.coins += gold;
       S.score += pts;
@@ -3064,7 +3178,7 @@
       if (m.state === 'dash') continue;
 
       var dPlayer = gridDist(m.cx, m.cy, player.cx, player.cy);
-      var lit = inBeam(m.cx, m.cy, dPlayer) && hasLine({ x: player.cx, y: player.cy }, { x: m.cx, y: m.cy }, maze);
+      var lit = !m.zombie && inBeam(m.cx, m.cy, dPlayer) && hasLine({ x: player.cx, y: player.cy }, { x: m.cx, y: m.cy }, maze);
       if (lit && m.type !== 'charger' && dPlayer <= 4.2) {
         m.dazzle = 850;
         m.memory = 0;
@@ -3117,7 +3231,7 @@
           m.repathT -= dt;
           if (m.repathT <= 0 || !m.path || !m.path.length) {
             m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
-            m.repathT = m.type === 'charger' ? 280 : 520;
+            m.repathT = m.zombie ? 780 : (m.type === 'charger' ? 280 : 520);
           }
           followPath(m, m.huntStep);
         } else {
@@ -3221,7 +3335,10 @@
         facing = (m.cx + v.x === player.cx && m.cy + v.y === player.cy);
       }
       if (!facing && !lunging) continue;
-      damage(m.elite ? 22 : 13, m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
+      var hitDmg = m.zombie ? Math.max(3, Math.round(m.zDmg || 6)) : (m.elite ? 22 : 13);
+      var hitMsg = m.zombie ? (m.zName + ' səni dişlədi!')
+        : (m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
+      damage(hitDmg, hitMsg);
       m.attackCd = 3400 + rf() * 900;
       m.moving = false;
       if (m.ax !== undefined) { m.cx = m.ax; m.cy = m.ay; m.fx = m.ax; m.fy = m.ay; }
@@ -3925,7 +4042,7 @@
   function paintArenaHud() {
     var pill = document.getElementById('alive-pill');
     if (!pill) return;
-    if (!S.arena) {
+    if (!S.arena || S.zombie) {
       if (lastArenaLabel !== '') { lastArenaLabel = ''; pill.classList.add('hidden'); }
       return;
     }
@@ -4048,6 +4165,261 @@
     netPresence();
   }
 
+  // ============================================================
+  //  ZOMBİ DALĞALARI — endless survival waves on the battle royale map
+  //  Each wave is larger, tougher and faster than the last; every fifth
+  //  wave sends a brute (elite) and every tenth a horde boss.
+  // ============================================================
+  var ZW = {
+    active: false, wave: 0, alive: 0, spawned: 0, pending: 0,
+    waveStart: 0, breakUntil: 0, state: 'idle', kills: 0, best: 0,
+    nextSpawn: 0, batch: 0, lastLabel: '', dmgBonus: 0
+  };
+  // row = zombie archetype; cols = idle / walk A / walk B / attack
+  var ZOMBIE_TYPES = [
+    { key: 'miner', name: 'Mədənçi', row: 0, hp: 22, step: 330, dmg: 7, sight: 9, scale: 1.00, gold: 6 },
+    { key: 'rotter', name: 'Çürük', row: 1, hp: 16, step: 300, dmg: 5, sight: 10, scale: 0.96, gold: 5 },
+    { key: 'trooper', name: 'Zirehli', row: 2, hp: 46, step: 375, dmg: 10, sight: 8, scale: 1.02, gold: 11 },
+    { key: 'toxic', name: 'Toksik', row: 3, hp: 32, step: 340, dmg: 8, sight: 9, scale: 0.98, gold: 8 }
+  ];
+  var Z_WAVE_BREAK_MS = 5200;
+
+  function zombieType(i) { return ZOMBIE_TYPES[((i % ZOMBIE_TYPES.length) + ZOMBIE_TYPES.length) % ZOMBIE_TYPES.length]; }
+
+  // wave n -> how many walkers, how hard each one hits
+  function zombieWaveSize(n) { return Math.min(9 + n * 4, 38); }
+  function zombieWaveHpMul(n) { return Math.pow(1.135, n - 1); }
+  function zombieWaveSpeed(n) { return Math.max(0.55, 1 - (n - 1) * 0.035); }
+
+  function spawnZombie(dir) {
+    if (!maze || !player) return null;
+    var m = maze;
+    var px = player.cx, py = player.cy;
+    var cx = 0, cy = 0, ok = false;
+    for (var tries = 0; tries < 90 && !ok; tries++) {
+      var ang = rf() * Math.PI * 2;
+      // spawn on a ring around the player: close enough to matter, far enough to see
+      var rad = 7.5 + rf() * 5.5;
+      cx = Math.round(px + Math.cos(ang) * rad);
+      cy = Math.round(py + Math.sin(ang) * rad * 0.92);
+      if (cx < 3 || cy < 3 || cx >= m.cols - 3 || cy >= m.rows - 3) continue;
+      if (!walkable(m, cx, cy)) continue;
+      var occupied = false;
+      for (var q = 0; q < monsters.length; q++) {
+        if (monsters[q].state !== 'dead' && monsters[q].cx === cx && monsters[q].cy === cy) { occupied = true; break; }
+      }
+      if (occupied) continue;
+      ok = true;
+    }
+    if (!ok) return null;
+
+    var n = Math.max(1, ZW.wave);
+    var tp = zombieType(ZW.batch + ZW.spawned);
+    var brute = (n % 5 === 0) && (ZW.spawned === 0);
+    var hp = Math.round(tp.hp * zombieWaveHpMul(n) * (brute ? 4.2 : 1));
+    var mons = makeMonster('stalker', cx, cy, 40000 + (ZW.spawned += 1), brute);
+    // repurpose the entity for a walking zombie
+    mons.zombie = true;
+    mons.zRow = tp.row;
+    mons.zName = tp.name;
+    mons.zScale = tp.scale * (brute ? 1.42 : 1);
+    mons.zDmg = Math.round(tp.dmg * (1 + (n - 1) * 0.13) * (brute ? 1.9 : 1));
+    mons.zGold = tp.gold + Math.floor(n * 0.7);
+    mons.hp = hp;
+    mons.maxHp = hp;
+    mons.site = Math.max(6, tp.sight + n * 0.12);
+    mons.idleStep = tp.step * zombieWaveSpeed(n);
+    mons.huntStep = tp.step * 0.82 * zombieWaveSpeed(n) * (brute ? 1.1 : 1);
+    mons.state = 'hunt';                 // zombies always know roughly where you are
+    mons.memory = 4000;
+    mons.lastSeen = { x: px, y: py };
+    mons.dir = dirBetween(cx, cy, px, py);
+    mons.anim = rf() * 4;
+    monsters.push(mons);
+    return mons;
+  }
+
+  function countZombies() {
+    var n = 0;
+    for (var i = 0; i < monsters.length; i++) {
+      if (monsters[i].zombie && monsters[i].state !== 'dead') n++;
+    }
+    return n;
+  }
+
+  function startZombieRun(opts) {
+    opts = opts || {};
+    lastMode = 'zombie';
+    startArena({ seed: opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647), online: false });
+    ARENA.practice = false;
+    BR.solo = false;
+    BR.bots = 0;
+    BOTS = [];
+    AIDROPS = [];
+    // survival, not a shrinking ring: the whole map stays open
+    ARENA.nextWaveAt = performance.now() + 1e9;
+    ZONE.active = false;
+    S.arena = true;
+    S.zombie = true;
+    S.armor = 0;
+    S.maxHp = 100;
+    S.hp = 100;
+    S.armor = 0;
+    S.zombieKills = 0;
+    monsters = [];
+    ZW.active = true;
+    ZW.wave = 0;
+    ZW.alive = 0;
+    ZW.spawned = 0;
+    ZW.pending = 0;
+    ZW.state = 'break';
+    ZW.kills = 0;
+    ZW.dmgBonus = 0;
+    ZW.breakUntil = performance.now() + 3400;
+    ZW.nextSpawn = 0;
+    ZW.batch = 0;
+    ZW.lastLabel = '';
+
+    // a starting loadout so wave 1 is a fight, not a scramble
+    if (SAVE.perk === 'tough') { S.maxHp = 125; S.hp = 125; }
+    if (SAVE.perk === 'swift' && player) player.stepMs = Math.round(MOVE_MS * 0.9);
+    var startWeapon = (SAVE.weapon && WEAPONS[SAVE.weapon]) ? SAVE.weapon : 'machete';
+    INV.weapons = [startWeapon];
+    INV.idx = 0;
+    INV.ammo = { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 };
+    if (WEAPONS[startWeapon].ammo) INV.ammo[WEAPONS[startWeapon].ammo] = 18;
+    giveWeapon('revolver');
+    INV.ammo.bullet = Math.max(INV.ammo.bullet || 0, 24);
+    updateWeaponBar();
+
+    if (elLevel) elLevel.textContent = '0';
+    showBanner('ZOMBİ DALĞALARI — hazır ol', 2600);
+    addFeed('Dalğalar başlayır. Sağ qal!', 'level');
+    paintZombieHud();
+    playMusic('battle');
+  }
+
+  function startZombieWave() {
+    if (!ZW.active || ARENA.over) return;
+    ZW.wave += 1;
+    ZW.state = 'spawning';
+    ZW.spawned = 0;
+    ZW.pending = zombieWaveSize(ZW.wave);
+    ZW.batch = ZW.wave * 7;
+    ZW.nextSpawn = 0;
+    ZW.waveStart = performance.now();
+    if (elLevel) elLevel.textContent = String(ZW.wave);
+    var boss = ZW.wave % 10 === 0;
+    showBanner(boss ? ('DALĞA ' + ZW.wave + ' — HORD BAŞÇISI') : ('DALĞA ' + ZW.wave), boss ? 3400 : 2200, true);
+    addFeed('Dalğa ' + ZW.wave + ': ' + ZW.pending + ' zombi', 'hurt');
+    sfx('wave');
+    playMusic('battle');
+    paintZombieHud(true);
+  }
+
+  function endZombieWave() {
+    ZW.state = 'break';
+    ZW.breakUntil = performance.now() + Z_WAVE_BREAK_MS;
+    // surviving a wave is worth something: partial heal + ammo top-up
+    var heal = Math.min(S.maxHp - S.hp, 18 + ZW.wave * 2);
+    if (heal > 0) {
+      S.hp += heal;
+      floatText('+' + Math.round(heal), isoX(player.cx, player.cy), isoY(player.cx, player.cy) - 46, '#a6ea4a');
+    }
+    INV.ammo.bullet = Math.min(AMMO_MAX.bullet, (INV.ammo.bullet || 0) + 10);
+    S.coins += 20 + ZW.wave * 6;
+    if (ZW.wave > ZW.best) ZW.best = ZW.wave;
+    if (ZW.wave > (SAVE.bestWave || 0)) { SAVE.bestWave = ZW.wave; saveSave(); }
+    showBanner('DALĞA ' + ZW.wave + ' TƏMİZLƏNDİ — ' + Math.ceil(Z_WAVE_BREAK_MS / 1000) + 's fasilə', 2600);
+    addFeed('Dalğa ' + ZW.wave + ' bitdi. Can bərpa olundu.', 'level');
+    sfx('clear');
+    updateHud();
+    paintZombieHud(true);
+    var best = document.getElementById('best-wave');
+    if (best) best.textContent = String(Math.max(ZW.best, SAVE.bestWave || 0));
+  }
+
+  function updateZombies(dt) {
+    if (!ZW.active || !S.zombie || ARENA.over) return;
+    var now = performance.now();
+
+    if (ZW.state === 'break') {
+      if (now >= ZW.breakUntil) startZombieWave();
+      paintZombieHud();
+      return;
+    }
+
+    if (ZW.state === 'spawning') {
+      ZW.nextSpawn -= dt;
+      if (ZW.nextSpawn <= 0 && ZW.spawned < ZW.pending) {
+        spawnZombie();
+        ZW.nextSpawn = Math.max(90, 340 - ZW.wave * 8);
+      }
+      if (ZW.spawned >= ZW.pending) ZW.state = 'fighting';
+    }
+
+    ZW.alive = countZombies();
+    if (ZW.state === 'fighting' && ZW.alive === 0) endZombieWave();
+    paintZombieHud();
+  }
+
+  function paintZombieHud() {
+    var pill = document.getElementById('zombie-pill');
+    if (!pill) return;
+    if (!S.zombie) {
+      if (!pill.classList.contains('hidden')) pill.classList.add('hidden');
+      return;
+    }
+    if (pill.classList.contains('hidden')) pill.classList.remove('hidden');
+    var rem = ZW.state === 'break' ? 0 : Math.max(0, ZW.alive);
+    var label = 'D' + ZW.wave + '|' + rem + '|' + ZW.state;
+    if (label === ZW.lastLabel) return;
+    ZW.lastLabel = label;
+    var cnt = document.getElementById('zombie-count');
+    if (cnt) cnt.textContent = String(ZW.state === 'break' ? '—' : rem);
+    pill.classList.toggle('spike', ZW.state === 'break' || ZW.alive > 22);
+    pill.title = ZW.state === 'break'
+      ? ('Dalğa ' + (ZW.wave + 1) + ' gəlir')
+      : ('Qalan zombi: ' + rem);
+  }
+
+  function stopZombieRun() {
+    ZW.active = false;
+    S.zombie = false;
+    ZW.state = 'idle';
+    var pill = document.getElementById('zombie-pill');
+    if (pill) pill.classList.add('hidden');
+  }
+
+  function zombieGameOver(msg) {
+    if (ARENA.over) return;
+    ARENA.over = true;
+    ARENA.win = false;
+    S.mode = 'over';
+    S.hp = 0;
+    stopZombieRun();
+    var wave = Math.max(1, ZW.wave);
+    var gold = 30 + ZW.kills * 12 + wave * 14;
+    BR.reward = gold;
+    addGold(gold);
+    SAVE.runs = (SAVE.runs || 0) + 1;
+    if (wave > (SAVE.bestWave || 0)) SAVE.bestWave = wave;
+    saveSave();
+    setText('over-title', 'ZOMBİLƏR SƏNİ UDDU');
+    setText('over-sub', msg || 'Dalğa ' + wave + ' səni dayandırdı.');
+    setText('over-stat1-label', 'Dalğa');
+    setText('over-level', wave);
+    setText('over-stat3-label', 'Öldürmə');
+    setText('over-coins', ZW.kills);
+    showReward('over-reward', gold);
+    showScreen('over');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
+    sfx('hurt');
+    playMusic('menu');
+  }
+
   // ---------------------------------------------------------- audio
   var AC = null;
   function audioCtx() {
@@ -4111,6 +4483,11 @@
       case 'flare': noiseBurst(0.2, 0.07, 3000); tone(900, 1400, 0.2, 'sine', 0.06); break;
       case 'boom': noiseBurst(0.42, 0.16, 700); tone(150, 40, 0.4, 'sawtooth', 0.1); break;
       case 'kill': tone(300, 80, 0.3, 'triangle', 0.09); break;
+      case 'wave':
+        tone(70, 44, 0.55, 'sawtooth', 0.13);
+        tone(140, 88, 0.4, 'square', 0.06, 0.08);
+        tone(210, 120, 0.3, 'triangle', 0.05, 0.16);
+        break;
       default: noiseBurst(0.1, 0.04, 800);
     }
   }
@@ -4118,7 +4495,257 @@
     S.soundOn = !S.soundOn;
     var b = document.getElementById('btn-sound');
     if (b) b.classList.toggle('off', !S.soundOn);
-    if (S.soundOn) sfx('pickup');
+    if (b) b.textContent = S.soundOn ? '♪' : '✕';
+    if (S.soundOn) { sfx('pickup'); startMusic(); }
+    else stopMusic();
+  }
+
+  function toggleFullscreen() {
+    var el = document.documentElement;
+    var active = document.fullscreenElement || document.webkitFullscreenElement;
+    try {
+      if (!active) {
+        if (el.requestFullscreen) el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      } else {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      }
+    } catch (e) { /* an unfocused tab may refuse: never break the lobby for it */ }
+  }
+
+  // ============================================================
+  //  MUSIC — a small procedural score, no audio files.
+  //  Two moods (menu / battle) built from a bass line, an arpeggio and a
+  //  soft pad. Everything is scheduled a bar ahead so it never stutters.
+  // ============================================================
+  var MUS = {
+    on: false, mood: 'menu', timer: null, master: null, nextBar: 0, step: 0,
+    vol: 0.16, ready: false
+  };
+  var MUS_SCALE = [0, 3, 5, 7, 10];             // minor pentatonic
+  var MUS_ROOTS = { menu: 55, battle: 46 };      // A1 / A#1-ish roots
+
+  function musicMaster() {
+    var ac = audioCtx();
+    if (!ac) return null;
+    if (!MUS.master) {
+      MUS.master = ac.createGain();
+      MUS.master.gain.value = 0;
+      var comp = ac.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.knee.value = 22;
+      comp.ratio.value = 6;
+      comp.connect(ac.destination);
+      MUS.master.connect(comp);
+    }
+    return MUS.master;
+  }
+
+  function noteFreq(semitone, root) {
+    return root * Math.pow(2, semitone / 12);
+  }
+
+  // A single synthesised voice with its own envelope — cheap and always in tune
+  function musVoice(ac, out, freq, dur, type, gain, attack, release, detune) {
+    var o = ac.createOscillator();
+    var g = ac.createGain();
+    o.type = type || 'sine';
+    o.frequency.value = freq;
+    if (detune) o.detune.value = detune;
+    var t = ac.currentTime;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + (attack || 0.01));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + (release || 0.2));
+    o.connect(g); g.connect(out);
+    o.start(t);
+    o.stop(t + dur + (release || 0.2) + 0.05);
+  }
+
+  function musNoise(ac, out, dur, gain, hz, q) {
+    var len = Math.max(1, Math.floor(ac.sampleRate * dur));
+    var buf = ac.createBuffer(1, len, ac.sampleRate);
+    var data = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    var src = ac.createBufferSource();
+    src.buffer = buf;
+    var bp = ac.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = hz || 1200;
+    bp.Q.value = q || 1.1;
+    var g = ac.createGain();
+    g.gain.value = gain;
+    src.connect(bp); bp.connect(g); g.connect(out);
+    src.start();
+    return src;
+  }
+
+  // one 2-second bar; drums + bass + arp
+  function musBar(mood) {
+    var ac = audioCtx();
+    var out = musicMaster();
+    if (!ac || !out) return;
+    var battle = mood === 'battle';
+    var root = battle ? 43.65 : 55.0;             // F1 / A1
+    var bpm = battle ? 132 : 88;
+    var beat = 60 / bpm;
+    var bar = beat * 4;
+    var t0 = ac.currentTime + 0.04;
+
+    // ---- bass: root, root, fifth, minor seventh
+    var bassSeq = battle ? [0, 0, 7, 0, 3, 0, 5, 7] : [0, 0, 0, 3, 0, 0, 5, 3];
+    var div = bar / bassSeq.length;
+    for (var b = 0; b < bassSeq.length; b++) {
+      var f = noteFreq(bassSeq[b], root);
+      var g = battle ? 0.22 : 0.14;
+      var o = ac.createOscillator(), gn = ac.createGain();
+      o.type = battle ? 'sawtooth' : 'triangle';
+      o.frequency.value = f;
+      gn.gain.setValueAtTime(0.0001, t0 + b * div);
+      gn.gain.linearRampToValueAtTime(g, t0 + b * div + 0.02);
+      gn.gain.exponentialRampToValueAtTime(0.0001, t0 + b * div + div * 0.92);
+      // gentle low-pass keeps the saw from biting
+      var lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = battle ? 420 : 300;
+      o.connect(lp); lp.connect(gn); gn.connect(out);
+      o.start(t0 + b * div);
+      o.stop(t0 + b * div + div);
+    }
+
+    // ---- arp / melody: pentatonic sparkle on top
+    var arp = battle ? [12, 15, 19, 22, 19, 15, 12, 10] : [12, 15, 19, 15, 12, 10, 12, 15];
+    var astep = bar / arp.length;
+    for (var a = 0; a < arp.length; a++) {
+      if (!battle && a % 2) continue;             // sparser in the menu
+      var af = noteFreq(arp[a], root * 2);
+      var ag = ac.createGain();
+      ag.gain.setValueAtTime(0.0001, t0 + a * astep);
+      ag.gain.linearRampToValueAtTime(battle ? 0.045 : 0.035, t0 + a * astep + 0.01);
+      ag.gain.exponentialRampToValueAtTime(0.0001, t0 + a * astep + astep * 1.5);
+      var ao = ac.createOscillator();
+      ao.type = battle ? 'square' : 'sine';
+      ao.frequency.value = af;
+      var af2 = ac.createBiquadFilter();
+      af2.type = 'lowpass';
+      af2.frequency.value = 2600;
+      ao.connect(af2); af2.connect(ag); ag.connect(out);
+      ao.start(t0 + a * astep);
+      ao.stop(t0 + a * astep + astep * 1.8);
+    }
+
+    // ---- pad: two detuned sines holding the chord
+    if (MUS.pad !== false) {
+      var padNotes = battle ? [0, 3, 7] : [0, 7, 12];
+      for (var p = 0; p < padNotes.length; p++) {
+        var po = ac.createOscillator(), pg = ac.createGain();
+        po.type = 'sine';
+        po.frequency.value = noteFreq(padNotes[p] + 12, root);
+        po.detune.value = (p - 1) * 6;
+        pg.gain.setValueAtTime(0.0001, t0);
+        pg.gain.linearRampToValueAtTime(battle ? 0.030 : 0.026, t0 + 0.6);
+        pg.gain.linearRampToValueAtTime(0.0001, t0 + bar);
+        po.connect(pg); pg.connect(out);
+        po.start(t0); po.stop(t0 + bar + 0.1);
+      }
+    }
+
+    // ---- percussion
+    var kicks = battle ? [0, 0.75, 1.5, 2.25, 3, 3.5] : [0, 1.5];
+    for (var k = 0; k < kicks.length; k++) {
+      var kt = t0 + kicks[k] * beat;
+      var ko = ac.createOscillator(), kg = ac.createGain();
+      ko.type = 'sine';
+      ko.frequency.setValueAtTime(120, kt);
+      ko.frequency.exponentialRampToValueAtTime(38, kt + 0.16);
+      kg.gain.setValueAtTime(battle ? 0.34 : 0.22, kt);
+      kg.gain.exponentialRampToValueAtTime(0.0001, kt + 0.22);
+      ko.connect(kg); kg.connect(out);
+      ko.start(kt); ko.stop(kt + 0.26);
+    }
+    if (battle) {
+      for (var h = 0; h < 8; h++) {
+        var ht = t0 + h * (beat / 2);
+        var hg = ac.createGain();
+        hg.gain.setValueAtTime(h % 2 ? 0.035 : 0.05, ht);
+        hg.gain.exponentialRampToValueAtTime(0.0001, ht + 0.05);
+        var hf = ac.createBiquadFilter();
+        hf.type = 'highpass';
+        hf.frequency.value = 5200;
+        var hn = ac.createBufferSource();
+        var hlen = Math.floor(ac.sampleRate * 0.05);
+        var hbuf = ac.createBuffer(1, hlen, ac.sampleRate);
+        var hd = hbuf.getChannelData(0);
+        for (var z = 0; z < hlen; z++) hd[z] = Math.random() * 2 - 1;
+        hn.buffer = hbuf;
+        hn.connect(hf); hf.connect(hg); hg.connect(out);
+        hn.start(ht);
+      }
+    }
+    MUS.step++;
+  }
+
+  function musicLoop() {
+    if (!MUS.on) return;
+    var ac = audioCtx();
+    if (!ac) { MUS.timer = setTimeout(musicLoop, 1000); return; }
+    // schedule while there is headroom in the audio clock
+    if (ac.state === 'running') {
+      if (perfNow() >= MUS.nextBar) {
+        musBar(MUS.mood);
+        MUS.nextBar = perfNow() + (MUS.mood === 'battle' ? 1820 : 2500);
+      }
+    }
+    MUS.timer = setTimeout(musicLoop, 220);
+  }
+
+  function perfNow() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+
+  function startMusic() {
+    if (!S.soundOn) return;
+    var ac = audioCtx();
+    if (!ac) return;
+    if (ac.state === 'suspended') ac.resume();
+    var out = musicMaster();
+    if (!out) return;
+    MUS.on = true;
+    try {
+      out.gain.cancelScheduledValues(ac.currentTime);
+      out.gain.setValueAtTime(Math.max(0.0001, out.gain.value), ac.currentTime);
+      out.gain.linearRampToValueAtTime(MUS.vol, ac.currentTime + 1.2);
+    } catch (e) { }
+    if (!MUS.timer) {
+      MUS.nextBar = 0;
+      musicLoop();
+    }
+    var b = document.getElementById('btn-lobby-sound');
+    if (b) b.classList.remove('off');
+  }
+
+  function stopMusic() {
+    MUS.on = false;
+    if (MUS.timer) { clearTimeout(MUS.timer); MUS.timer = null; }
+    var ac = audioCtx();
+    if (MUS.master && ac) {
+      try {
+        MUS.master.gain.cancelScheduledValues(ac.currentTime);
+        MUS.master.gain.setValueAtTime(MUS.master.gain.value, ac.currentTime);
+        MUS.master.gain.linearRampToValueAtTime(0.0001, ac.currentTime + 0.35);
+      } catch (e) { }
+    }
+    var b = document.getElementById('btn-lobby-sound');
+    if (b) b.classList.add('off');
+  }
+
+  function playMusic(mood) {
+    MUS.mood = mood === 'battle' ? 'battle' : 'menu';
+    if (!S.soundOn) return;
+    startMusic();
+  }
+
+  function toggleMusic() {
+    if (MUS.on) { stopMusic(); S.musicWanted = false; }
+    else { S.musicWanted = true; S.soundOn = true; startMusic(); }
   }
 
   // ---------------------------------------------------------- HUD
@@ -4316,6 +4943,8 @@
 
   function startGame(opts) {
     opts = opts || {};
+    if (!opts.keepMode) { lastMode = opts.mode || lastMode; }
+    stopZombieRun();
     audioCtx();
     S.hp = S.maxHp;
     S.battery = 100;
@@ -4409,6 +5038,9 @@
   function pauseGame() {
     if (S.mode !== 'playing') return;
     S.mode = 'paused';
+    if (MUS.master && audioCtx()) {
+      try { MUS.master.gain.linearRampToValueAtTime(0.045, audioCtx().currentTime + 0.25); } catch (e) { }
+    }
     setText('pause-level', S.arena ? ('Dalğa ' + ARENA.wave) : S.level);
     setText('pause-time', fmtTime(S.time));
     setText('pause-hp', S.hp);
@@ -4427,11 +5059,15 @@
   function resumeGame() {
     if (S.mode !== 'paused') return;
     S.mode = 'playing';
+    if (MUS.master && audioCtx()) {
+      try { MUS.master.gain.linearRampToValueAtTime(MUS.vol, audioCtx().currentTime + 0.35); } catch (e) { }
+    }
     showScreen(null);
     if (elHud) elHud.classList.add('visible');
   }
 
   function restartLevel() {
+    if (S.zombie) { startZombieRun(); return; }
     if (S.arena) {
       startArena({ seed: S.seed, online: !!(NET && NET.isOnline()) });
       return;
@@ -4476,6 +5112,7 @@
   }
 
   function gameOver() {
+    if (S.zombie) { zombieGameOver(S.hp <= 0 ? null : 'Oyun dayandırıldı.'); return; }
     if (S.arena) { arenaEliminate(S.hp <= 0 ? 'Səhrada yıxıldın.' : 'Oyun bitdi.'); return; }
     S.mode = 'over';
     setText('over-level', S.level);
@@ -4491,6 +5128,8 @@
 
   function toMenu() {
     S.mode = 'menu';
+    stopZombieRun();
+    if (MUS.mode !== 'menu') playMusic('menu');
     var pill = document.getElementById('alive-pill');
     if (pill) pill.classList.add('hidden');
     var ban = document.getElementById('banner');
@@ -4844,6 +5483,8 @@
 
   function playSolo() {
     // True solo: never inherit a room, always a fresh random dungeon.
+    lastMode = 'dungeon';
+    stopZombieRun();
     if (inRoom()) doLeaveRoom();
     startGame({ seed: Math.floor(Math.random() * 2147483647), level: 1 });
   }
@@ -5008,6 +5649,7 @@
       else updateClientMonsterAnim(dt);
       checkMonsters();
       updateArena(dt);
+      updateZombies(dt);
       updateZone(dt);
       updateBots(dt);
       updateAirdrops(dt);
@@ -5658,6 +6300,8 @@
 
   // ---------------------------------------------------------- BR solo flow
   function startBrSolo() {
+    lastMode = 'br';
+    stopZombieRun();
     if (inRoom()) doLeaveRoom();
     startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
     ARENA.practice = false;
@@ -5732,12 +6376,34 @@
 
   function wireSonZona() {
     var b = function (id) { return document.getElementById(id); };
+
+    // ---- headline mode: endless zombie waves
+    var zombie = b('btn-zombie');
+    if (zombie) zombie.addEventListener('click', function () { startZombieRun(); });
+
+    // ---- battle royale vs 11 bots
     var play = b('btn-start');
     if (play) play.addEventListener('click', startBrSolo);
-    var dun = b('btn-dungeon');
+
+    // ---- the dungeon crawler ("LABİRİNT")
+    var dun = b('btn-solo-br');
     if (dun) dun.addEventListener('click', function () { playSolo(); });
-    var dun2 = b('btn-dungeon-2');
-    if (dun2) dun2.addEventListener('click', function () { playSolo(); });
+
+    // ---- lobby utilities
+    var mus = b('btn-lobby-sound');
+    if (mus) mus.addEventListener('click', function () {
+      S.soundOn = true;
+      toggleMusic();
+    });
+    var fs = b('btn-fullscreen');
+    if (fs) fs.addEventListener('click', toggleFullscreen);
+    var help = b('btn-menu-help');
+    if (help) help.addEventListener('click', function () {
+      flashPrompt('WASD hərəkət · Space atəş · E sandıq · Q silah · Esc fasilə', 3200);
+    });
+    var bestEl = b('best-wave');
+    if (bestEl) bestEl.textContent = String(SAVE.bestWave || 0);
+
     var shop = b('btn-shop');
     if (shop) shop.addEventListener('click', openShop);
     var close = b('btn-shop-close');
@@ -5779,8 +6445,6 @@
   function bootWiring() {
     var b = function (id) { return document.getElementById(id); };
     wireSonZona();
-    if (b('btn-start')) b('btn-start').addEventListener('click', playSolo);
-    if (b('btn-solo-br')) b('btn-solo-br').addEventListener('click', playSoloArena);
     if (b('btn-clear-menu')) b('btn-clear-menu').addEventListener('click', toMenu);
     if (b('btn-pause')) b('btn-pause').addEventListener('click', function () {
       if (S.mode === 'playing') pauseGame();
@@ -5791,8 +6455,23 @@
     if (b('btn-restart')) b('btn-restart').addEventListener('click', restartLevel);
     if (b('btn-quit')) b('btn-quit').addEventListener('click', toMenu);
     if (b('btn-next')) b('btn-next').addEventListener('click', nextLevel);
-    if (b('btn-retry')) b('btn-retry').addEventListener('click', function () { startGame({ seed: S.seed }); });
+    if (b('btn-retry')) b('btn-retry').addEventListener('click', function () {
+      if (lastMode === 'zombie') { startZombieRun(); return; }
+      if (lastMode === 'br') { startBrSolo(); return; }
+      startGame({ seed: Math.floor(Math.random() * 2147483647) });
+    });
     if (b('btn-menu')) b('btn-menu').addEventListener('click', toMenu);
+
+    // browsers only allow audio after a gesture: the first click starts the score
+    var kickAudio = function () {
+      if (kickAudio.done) return;
+      kickAudio.done = true;
+      var ac = audioCtx();
+      if (ac && ac.state === 'suspended') ac.resume();
+      if (S.soundOn && (S.mode === 'menu' || S.mode === 'loading')) playMusic('menu');
+    };
+    window.addEventListener('pointerdown', kickAudio, { once: false });
+    window.addEventListener('keydown', kickAudio, { once: false });
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -5833,7 +6512,8 @@
       'assets/nature.png', 'assets/ground.png',
       'assets/br_ground.png', 'assets/br_build.png', 'assets/br_walls.png',
       'assets/br_nature.png', 'assets/br_loot.png', 'assets/br_weapons.png',
-      'assets/br_ui.png', 'assets/br_heroes.png', 'assets/br_guns.png'
+      'assets/br_ui.png', 'assets/br_heroes.png', 'assets/br_guns.png',
+      'assets/zombies.png', 'assets/z_items.png', 'assets/z_props.png'
     ];
     Promise.all(srcs.map(loadImage)).then(function (r) {
       IMG.tiles = r[0]; IMG.traps = r[1]; IMG.props = r[2]; IMG.items = r[3];
@@ -5842,6 +6522,7 @@
       IMG.brGround = r[10]; IMG.brBuild = r[11]; IMG.brWalls = r[12];
       IMG.brNature = r[13]; IMG.brLoot = r[14]; IMG.brWeapons = r[15];
       IMG.brUi = r[16]; IMG.brHeroes = r[17]; IMG.brGuns = r[18];
+      IMG.zombies = r[19]; IMG.zItems = r[20]; IMG.zProps = r[21];
       var missing = [];
       ['tiles', 'traps', 'props', 'items', 'player', 'monsters', 'ui', 'weapons'].forEach(function (k) {
         if (!IMG[k]) missing.push(k);
@@ -5868,7 +6549,8 @@
       var as = /autostart=([a-z]+)/.exec(qs);
       if (as) {
         setTimeout(function () {
-          if (as[1] === 'arena') playSoloArena();
+          if (as[1] === 'zombie') startZombieRun();
+          else if (as[1] === 'arena') playSoloArena();
           else if (as[1] === 'solo') playSolo();
           else if (as[1] === 'menu') toMenu();
         }, 120);
@@ -5977,6 +6659,8 @@
       monsters: function () { return monsters; }, chests: function () { return chests; },
       inv: INV, weapons: WEAPONS, start: startGame, arena: function () { return ARENA; },
       startArena: startArena, spawnWave: spawnWave, selfTest: selfTest,
+      startZombie: startZombieRun, zombies: function () { return ZW; },
+      spawnZombie: spawnZombie,
       give: function (k) { giveWeapon(k); },
       ammo: function (k, n) { INV.ammo[k] = n; updateHud(); },
       gotoKey: function () {

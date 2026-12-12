@@ -1,27 +1,29 @@
-# SON ZONA — 2D izometrik Battle Royale
+# SON ZONA — Zombi Dalğaları & Battle Royale
 
-**SON ZONA**, brauzerdə işləyən izometrik döyüş oyunudur: daralan fırtına halqası,
-12 oyunçulu səhra döyüşü, mağaza, ko-op labirint rejimi. Build addımı yoxdur —
-saf HTML/CSS/JS + canvas.
+**SON ZONA**, brauzerdə işləyən izometrik sağ qalma oyunudur: sonu gəlməyən zombi
+dalğaları, battle royale xəritəsi, fırtına halqası, mağaza və ko-op labirint rejimi.
+Build addımı yoxdur — saf HTML/CSS/JS + canvas.
 
 ## Rejimlər
-- **OYNA (Battle Royale)** — 11 bot + sən. Halqa daralır, kənarda qalan can itirir və sonunda ölür.
-  Son sağ qalan qazanır. Airdrop, zireh, silah sandıqları, kill feed, yer (placement) və qızıl ödülü.
-- **TƏK MƏŞQ** — dalğalarla gələn sürüyə qarşı sağ qalma.
+- **ZOMBİ DALĞALARI** (əsas rejim) — battle royale xəritəsində sonsuz dalğalar.
+  Hər dalğa daha çox, daha güclü və daha sürətli zombi gətirir (4 arxetip:
+  Mədənçi, Çürük, Zirehli, Toksik). Hər 5-ci dalğada **NƏHƏNG** zomib, hər
+  10-cu dalğada hord başçısı gəlir. Dalğa bitəndə qismən can bərpası, güllə və
+  qızıl verilir. Ölüm → dalğa sayı, öldürmə sayı və qızıl ödülü.
+- **BATTLE ROYALE** — 11 bot + sən. Halqa daralır, son sağ qalan qazanır.
 - **LABİRİNT** — açar tap, çıxışa çat (tək və ya ko-op otaq kodu ilə).
 
 ## Yeni xüsusiyyətlər
-- **Fırtına halqası**: 6 fazalı daralma, fazaya görə artan ziyan (1.4 → 13 HP/s),
-  növbəti halqanın önizləməsi, dünya üzərində bənövşəyi divar + minimap halqası, HUD taymeri.
-- **Airdrop**: parachute ilə düşən hərbi sandıq, 34–46 saniyədə bir, legendary silah şansı.
-- **Botlar**: 11 rəqib — halqaya doğru hərəkət edir, məsafədə atəş açır, fırtınada ölür.
-- **POI-lər**: hərbi düşərgə (qüllə, çadır, sandbag, tonqal), kolizey xarabalığı, kənd,
-  qala xarabalıqları, göl + taxta körpü, ağac/qaya örtüyü.
-- **Mağaza**: qızılla 4 görünüş (Madənçi/Kimyagər/Ovçu/Hərbçi), 7 başlanğıc silahı,
-  4 perk (Davamlı +25 HP, Çevik +12% sürət, Quldur +30% qızıl, Sanitar +60% dərman).
-  `localStorage` (`sonzona.save.v1`) ilə saxlanılır.
-- **Yeni açılış ekranı**: oyun loqosu, canlı personaj önizləməsi (əlində silah, fənər işığı),
-  qızıl balansı, böyük **OYNA** düyməsi, rejim düymələri.
+- **Tam ekran lobby** — PUBG/Free Fire üslubunda 3 sütunlu lobbi: onlayn otaqlar,
+  personaj səhnəsi, qaydalar/idarəetmə. Səhifə heç vaxt scroll olunur (lobby
+  `grid-template-rows: auto 1fr auto` + `overflow: hidden`).
+- **Yeni loqo** — kəskin SVG, "SON ZONA" metal qradient + biohazard nişanı.
+- **Musiqi** — prosessual Web Audio skoru (menyu və döyüş üçün iki mood): bas,
+  arpej, pad və perkussiya; fayl yükləmə yoxdur. ♫ / M düyməsi ilə idarə olunur.
+- **Fırtına halqası**: 6 fazalı daralma, fazaya görə artan ziyan, HUD taymeri.
+- **Airdrop, botlar, POI-lər, mağaza** (4 görünüş, 7 silah, 4 perk), `localStorage`.
+- **Yeni zombi/silah/prop atlasları** `tools/build_assets.py` ilə xam
+  vərəqlərdən avtomatik kəsilir (fon silinir, hücrəyə mərkəzləşdirilir).
 
 ## URL-lər
 - Layihə: https://github.com/nihadslimov8-jpg/the
@@ -29,11 +31,13 @@ saf HTML/CSS/JS + canvas.
 
 ## Fayl strukturu
 ```
-index.html        bütün ekranlar (start, mağaza, fasilə, nəticə)
-styles.css        görünüş (start səhnəsi, mağaza, halqa HUD)
-game.js           oyun məntiqi: arena, halqa, botlar, airdrop, mağaza, render
-net.js            MQTT üzərindən multiplayer
-assets/           atlaslar (br_*.png yeni 128px dəstlər, logo.png, favicon.png)
+index.html            bütün ekranlar (tam ekran lobby, mağaza, fasilə, nəticə)
+styles.css            görünüş (lobbi grid, HUD, mağaza)
+game.js               oyun məntiqi: arena, zombi dalğaları, halqa, musiqi, render
+net.js                MQTT üzərindən multiplayer
+tools/build_assets.py sprite vərəqlərini atlasa çevirir
+assets/               atlaslar (zombies.png, z_items.png, z_props.png, br_*.png)
+assets/raw/           xam AI vərəqləri (build_assets.py üçün giriş)
 ```
 
 ## İdarəetmə
@@ -43,13 +47,14 @@ assets/           atlaslar (br_*.png yeni 128px dəstlər, logo.png, favicon.png
 | Space | vur / at |
 | E | sandıq aç |
 | Q / 1-5 | silah dəyiş |
-| M | səs |
+| M / ♫ | musiqi |
 | Esc | fasilə |
 
 ## Test
-`index.html?debug=1&selftest=1` → konsolda `SELFTEST …` nəticəsi.
-`?autostart=arena` birbaşa BR-i başladır.
+`index.html?selftest=1` → konsolda `SELFTEST …` nəticəsi.
+`?autostart=zombie` birbaşa zombi rejimini, `?autostart=arena` BR-i başladır.
+`?debug=1` → `window.__ember` (state, zombies, spawnZombie, teleport…).
 
 ## Texnologiya
 Canvas 2D, izometrik proyeksiya (HW=64, HH=32), seeded RNG, BFS keçid yoxlaması,
-Web Audio sintez səslər, `localStorage` profil. Backend yoxdur.
+prosessual Web Audio (səs + musiqi), `localStorage` profil. Backend yoxdur.

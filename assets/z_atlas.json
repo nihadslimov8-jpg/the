@@ -1,0 +1,17 @@
+{
+ "zombies.png": {
+  "cols": 4,
+  "rows": 4,
+  "cell": 256
+ },
+ "z_items.png": {
+  "cols": 8,
+  "rows": 5,
+  "cell": 128
+ },
+ "z_props.png": {
+  "cols": 6,
+  "rows": 7,
+  "cell": 128
+ }
+}
