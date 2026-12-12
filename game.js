@@ -1,32 +1,38 @@
 /* ============================================================
-   EMBER LABYRINTH — isometric pixel dungeon crawler
-   Pure static canvas game. All art comes from the sprite atlases.
+   EMBER LABYRINTH — isometric co-op dungeon crawler
+   ------------------------------------------------------------
+   Pure static canvas game + Supabase Realtime co-op (net.js).
+   Every visual comes from the sprite atlases in /assets.
+
+   Design notes
+   - Seeded generation: everyone in a room walks the same maze.
+   - The room host simulates the beasts and broadcasts snapshots;
+     every client predicts nothing it cannot verify.
+   - Weapons found in chests replace the old "flashlight only"
+     loop: melee, firearms, flares and fire.
    ============================================================ */
 (function () {
   'use strict';
 
   // ---------------------------------------------------------- geometry
-  var SRC = 128;          // atlas cell size (world sprites)
-  var UI_SRC = 64;        // atlas cell size (ui icons)
+  var SRC = 128;
+  var UI_SRC = 64;
   var HW = 64;            // iso half-tile width
   var HH = 32;            // iso half-tile height
-  var WALL_H = 78;        // wall extrusion height (px)
-  var MOVE_MS = 205;      // player ms per step  (slower, weightier)
-  var EQUIP = 0.86;       // sprite draw scale
+  var WALL_H = 74;        // wall extrusion height
+  var MOVE_MS = 195;
+  var PLAYER_SCALE = 0.80;
 
   var DIRV = {
     up: { x: 0, y: -1 }, down: { x: 0, y: 1 },
     left: { x: -1, y: 0 }, right: { x: 1, y: 0 }
   };
   var DIR_IDX = { down: 0, up: 1, right: 2, left: 3 };
-  // iso screen angles for each logical direction
   var DIR_ANG = { right: 0.4636, down: 2.6779, left: -2.6779, up: -0.4636 };
   var OPP = { up: 'down', down: 'up', left: 'right', right: 'left' };
+  var DIRS = ['up', 'down', 'left', 'right'];
 
-  // tile atlas rows
-  var FLOORS = [0, 1, 2, 3, 4, 5];
-
-  // prop cell indices in props.png
+  // ---------------------------------------------------------- atlas cells
   var P = {
     barrel: [0, 0], crate: [1, 0], barrelBroken: [2, 0], crateBroken: [3, 0],
     statue: [4, 0], gargoyle: [5, 0], pillar: [6, 0], rubble: [7, 0],
@@ -36,7 +42,6 @@
     chainWall: [4, 2], chainH: [5, 2], barricade: [6, 2], gateBars: [7, 2],
     rubbleSmall: [0, 3], chestFull: [1, 3]
   };
-  // item cell indices in items.png
   var I = {
     key: [0, 0], keyGlow: [1, 0], keySilver: [2, 0], chest: [3, 0],
     chestLocked: [4, 0], chestOpen: [5, 0], battery: [6, 0], batteryPack: [7, 0],
@@ -44,9 +49,7 @@
     gem: [4, 1], skullItem: [5, 1], lantern: [6, 1], torchItem: [7, 1],
     amulet: [0, 2], scroll: [1, 2]
   };
-  // trap cells in traps.png
   var T = { plate: 0, plateDown: 1, spikes: 2, spikesMid: 3, pit: 4, pitDark: 5, gas: 6, gasVent: 7 };
-  // ui cells in ui.png
   var U = {
     heartFull: [0, 0], heartHalf: [1, 0], heartEmpty: [2, 0], heartDead: [3, 0],
     battFull: [4, 0], battMid: [5, 0], battLow: [6, 0], battDead: [7, 0],
@@ -55,13 +58,43 @@
     coin: [0, 2], skull: [1, 2], door: [2, 2], gear: [3, 2],
     arrowUp: [4, 2], arrowLeft: [5, 2], arrowDown: [6, 2], arrowRight: [7, 2]
   };
+  // weapons.png cells (see assets/weapons.json)
+  var W = {
+    pickaxe: [0, 0], crowbar: [1, 0], mace: [2, 0], machete: [3, 0],
+    crossbow: [4, 0], revolver: [5, 0], shotgun: [6, 0], flareLauncher: [7, 0],
+    flintlock: [8, 0], bolt: [0, 1], shells: [1, 1], flares: [2, 1],
+    molotov: [3, 1], fireFan: [4, 1], burst: [5, 1], tracer: [6, 1],
+    smokePuff: [7, 1], splatter: [8, 1], flashSmall: [0, 2], flashMed: [1, 2],
+    flashBig: [2, 2], flashPistol: [3, 2], flashShort: [4, 2], gunFlash: [5, 2],
+    boltRelease: [6, 2], flareBlast: [7, 2], shotgunBlast: [8, 2],
+    explosionSm: [0, 3], explosionMd: [1, 3], explosionSmoke: [2, 3]
+  };
+
+  // ---------------------------------------------------------- weapons
+  // ammo kinds: none | bolt | bullet | shell | flare | molotov
+  var WEAPONS = {
+    pickaxe: { name: 'Paslı qazma', kind: 'melee', dmg: 2, cd: 360, reach: 1.6, spr: 'pickaxe', ammo: null },
+    crowbar: { name: 'Ağır loma', kind: 'melee', dmg: 2, cd: 400, reach: 1.7, spr: 'crowbar', ammo: null },
+    mace: { name: 'Tikanlı gürz', kind: 'melee', dmg: 3, cd: 500, reach: 1.6, spr: 'mace', ammo: null },
+    machete: { name: 'Kəşfiyyatçı palası', kind: 'melee', dmg: 3, cd: 320, reach: 1.8, spr: 'machete', ammo: null },
+    crossbow: { name: 'Köhnə arbalet', kind: 'ranged', ammo: 'bolt', dmg: 4, cd: 480, speed: 620, spr: 'crossbow', proj: 'bolt', flash: 'boltRelease' },
+    revolver: { name: 'Vintaj revolver', kind: 'ranged', ammo: 'bullet', dmg: 5, cd: 380, speed: 1250, spr: 'revolver', proj: 'tracer', flash: 'flashPistol' },
+    shotgun: { name: 'İki lüləli tüfəng', kind: 'ranged', ammo: 'shell', dmg: 2, pellets: 5, spread: 0.34, cd: 820, speed: 980, spr: 'shotgun', proj: 'tracer', flash: 'shotgunBlast' },
+    flareLauncher: { name: 'Fişəng atan', kind: 'ranged', ammo: 'flare', dmg: 3, cd: 900, speed: 420, spr: 'flareLauncher', proj: 'flareShot', flash: 'flareBlast', splash: 1.7 },
+    flintlock: { name: 'Əl tüfəngi', kind: 'ranged', ammo: 'bullet', dmg: 7, cd: 720, speed: 1100, spr: 'flintlock', proj: 'tracer', flash: 'flashBig' }
+  };
+  var AMMO_MAX = { bolt: 24, bullet: 36, shell: 18, flare: 6, molotov: 4 };
+  var AMMO_NAME = { bolt: 'Ox', bullet: 'Güllə', shell: 'Patron', flare: 'Fişəng', molotov: 'Molotov' };
+  var AMMO_ICON = { bolt: 'bolt', bullet: 'shells', shell: 'shells', flare: 'flares', molotov: 'molotov' };
+  var STARTER = 'pickaxe';
 
   // ---------------------------------------------------------- dom
   var canvas = document.getElementById('game-canvas');
   var ctx = canvas.getContext('2d');
   var lightCanvas = document.createElement('canvas');
   var lctx = lightCanvas.getContext('2d');
-  var texCanvas = document.createElement('canvas');
+  var miniCanvas = document.getElementById('minimap');
+  var miniCtx = miniCanvas ? miniCanvas.getContext('2d') : null;
 
   var elHud = document.getElementById('hud');
   var elLevel = document.getElementById('hud-level');
@@ -75,6 +108,12 @@
   var elCompassArrow = document.getElementById('compass-arrow');
   var elLoading = document.getElementById('loading');
   var elTouch = document.getElementById('touch');
+  var elWeaponBar = document.getElementById('weapon-bar');
+  var elAmmo = document.getElementById('ammo-readout');
+  var elParty = document.getElementById('party');
+  var elPartyList = document.getElementById('party-list');
+  var elFeed = document.getElementById('feed');
+  var elNetBadge = document.getElementById('net-badge');
 
   var screens = {
     start: document.getElementById('screen-start'),
@@ -88,47 +127,80 @@
   var keyCtx = elKeySlot.getContext('2d');
   var coinsCtx = elCoins.getContext('2d');
 
-  // ---------------------------------------------------------- images & textures
-  var IMG = { tiles: null, traps: null, props: null, items: null, player: null, monsters: null, ui: null };
-  var TEX = { floor: [], wallL: null, wallR: null, cap: null };
+  // ---------------------------------------------------------- images
+  var IMG = { tiles: null, traps: null, props: null, items: null, player: null, monsters: null, ui: null, weapons: null };
+  var TEX = { floor: [], brick: [], cap: [], dot: null };
 
-  // ---------------------------------------------------------- state
-  var S = {
-    mode: 'loading', level: 1, hp: 3, maxHp: 3, battery: 100, hasKey: false,
-    coins: 0, time: 0, totalTime: 0, soundOn: true, run: 0, kills: 0
-  };
-
-  var maze = null, nextMaze = null, player = null;
-  var monsters = [], pickups = [], chests = [], traps = [], props = [], lurkers = [];
-  var cam = { x: 0, y: 0 };
-  var view = { w: 0, h: 0, dpr: 1, zoom: 1 };
-  var lastTs = 0, flicker = 1, invuln = 0, shake = 0, flash = 0;
-  var keys = {};
-  var buckets = {};       // per-frame entity buckets by cell
-  var dust = [];
-  var noise = { t: 0, level: 0 };
-  var DEBUG_LIGHT = /(?:\?|&)nolight=1/.test(location.search);
+  // ---------------------------------------------------------- rng
+  function mulberry32(a) {
+    return function () {
+      a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function hashSeed(a, b) {
+    var h = (a ^ Math.imul(b + 0x9E3779B9, 0x85EBCA6B)) | 0;
+    h = Math.imul(h ^ h >>> 13, 0xC2B2AE35);
+    return (h ^ h >>> 16) >>> 0;
+  }
+  var RNG = mulberry32(1);          // active level rng
+  function rnd(n) { return Math.floor(RNG() * n); }
+  function rf() { return RNG(); }
+  function pick(a) { return a[rnd(a.length)]; }
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = rnd(i + 1), t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
 
   // ---------------------------------------------------------- utils
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
   function ease(t) { return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t; }
-  function rnd(n) { return Math.floor(Math.random() * n); }
-  function pick(a) { return a[rnd(a.length)]; }
-  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = rnd(i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
-  function hash2(i, j) {
-    var h = (i * 374761393 + j * 668265263) | 0;
-    h = (h ^ (h >> 13)) * 1274126177 | 0;
-    return ((h ^ (h >> 16)) >>> 0) / 4294967295;
-  }
   function fmtTime(ms) {
     var s = Math.floor(ms / 1000), m = Math.floor(s / 60);
     s = s % 60;
     return m + ':' + (s < 10 ? '0' : '') + s;
   }
   function isoX(gx, gy) { return (gx - gy) * HW; }
-  function isoY(gx, gy) { return (gx + gy) * HH + HH; }
+  function isoY(gx, gy) { return (gx + gy) * HH; }
   function gridDist(ax, ay, bx, by) { return Math.abs(ax - bx) + Math.abs(ay - by); }
+  function cellFromWorld(wx, wy) {
+    var a = wx / HW, b = wy / HH;
+    return { x: Math.round((a + b) / 2), y: Math.round((b - a) / 2) };
+  }
+  function hash2(i, j) {
+    var h = (i * 374761393 + j * 668265263) | 0;
+    h = (h ^ (h >> 13)) * 1274126177 | 0;
+    return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+  }
+
+  // ---------------------------------------------------------- state
+  var S = {
+    mode: 'loading', level: 1, hp: 3, maxHp: 3, battery: 100, hasKey: false,
+    coins: 0, kills: 0, time: 0, totalTime: 0, soundOn: true,
+    seed: 1, goalEmbers: 0, embers: 0, score: 0
+  };
+
+  var maze = null, nextMaze = null, player = null;
+  var monsters = [], pickups = [], chests = [], traps = [], props = [], lurkers = [];
+  var remotes = {};          // id -> remote player sprite state
+  var projectiles = [], particles = [], floats = [], embers = [];
+  var cam = { x: 0, y: 0 };
+  var view = { w: 0, h: 0, dpr: 1, zoom: 1 };
+  var lastTs = 0, flicker = 1, invuln = 0, shake = 0, flash = 0;
+  var keys = {}, held = null, repeatT = 0, fireHeld = false;
+  var dust = [];
+  var explored = null;
+  var DEBUG_LIGHT = /(?:\?|&)nolight=1/.test(location.search);
+
+  // inventory
+  var INV = { weapons: [], idx: 0, ammo: { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 } };
+  var shootCd = 0;
+  var reloadT = 0;
 
   // ---------------------------------------------------------- maze
   function genMaze(cols, rows) {
@@ -139,7 +211,7 @@
     var stack = [[1, 1]];
     g[idx(1, 1)] = 0;
     var guard = 0;
-    while (stack.length && guard++ < 300000) {
+    while (stack.length && guard++ < 400000) {
       var cur = stack[stack.length - 1];
       var cx = cur[0], cy = cur[1];
       var dirs = shuffle([[0, -2], [2, 0], [0, 2], [-2, 0]]);
@@ -157,42 +229,6 @@
       if (!moved) stack.pop();
     }
     return { cols: cols, rows: rows, grid: g, idx: idx };
-  }
-
-  function carveRooms(m, n) {
-    for (var k = 0; k < n; k++) {
-      var rw = 3 + rnd(2) * 2, rh = 3 + rnd(2) * 2;
-      var x = 2 + rnd(Math.max(1, m.cols - rw - 4));
-      var y = 2 + rnd(Math.max(1, m.rows - rh - 4));
-      for (var j = y; j < Math.min(y + rh, m.rows - 1); j++) {
-        for (var i = x; i < Math.min(x + rw, m.cols - 1); i++) {
-          m.grid[m.idx(i, j)] = 0;
-        }
-      }
-    }
-    // guarantee connectivity of everything reachable from (1,1)
-    var seen = bfs(m, 1, 1);
-    for (var j2 = 1; j2 < m.rows - 1; j2++) {
-      for (var i2 = 1; i2 < m.cols - 1; i2++) {
-        if (m.grid[m.idx(i2, j2)] === 0 && seen[m.idx(i2, j2)] < 0) {
-          m.grid[m.idx(i2, j2)] = 1;
-        }
-      }
-    }
-  }
-
-  function openExtraDoors(m, n) {
-    var tries = 0;
-    var made = 0;
-    while (made < n && tries++ < 400) {
-      var x = 2 + rnd(Math.max(1, m.cols - 4));
-      var y = 2 + rnd(Math.max(1, m.rows - 4));
-      if (m.grid[m.idx(x, y)] !== 1) continue;
-      // only remove a wall that separates two floors (a doorway, not a hole)
-      var horiz = (x % 2 === 1 && y % 2 === 0 && walkable(m, x - 1, y) && walkable(m, x + 1, y));
-      var vert = (y % 2 === 1 && x % 2 === 0 && walkable(m, x, y - 1) && walkable(m, x, y + 1));
-      if (horiz || vert) { m.grid[m.idx(x, y)] = 0; made++; }
-    }
   }
 
   function walkable(m, x, y) {
@@ -222,13 +258,41 @@
     return dist;
   }
 
+  function carveRooms(m, n) {
+    for (var k = 0; k < n; k++) {
+      var rw = 3 + rnd(2) * 2, rh = 3 + rnd(2) * 2;
+      var x = 2 + rnd(Math.max(1, m.cols - rw - 4));
+      var y = 2 + rnd(Math.max(1, m.rows - rh - 4));
+      for (var j = y; j < Math.min(y + rh, m.rows - 1); j++) {
+        for (var i = x; i < Math.min(x + rw, m.cols - 1); i++) m.grid[m.idx(i, j)] = 0;
+      }
+    }
+    var seen = bfs(m, 1, 1);
+    for (var j2 = 1; j2 < m.rows - 1; j2++) {
+      for (var i2 = 1; i2 < m.cols - 1; i2++) {
+        if (m.grid[m.idx(i2, j2)] === 0 && seen[m.idx(i2, j2)] < 0) m.grid[m.idx(i2, j2)] = 1;
+      }
+    }
+  }
+
+  function openExtraDoors(m, n) {
+    var tries = 0, made = 0;
+    while (made < n && tries++ < 500) {
+      var x = 2 + rnd(Math.max(1, m.cols - 4));
+      var y = 2 + rnd(Math.max(1, m.rows - 4));
+      if (m.grid[m.idx(x, y)] !== 1) continue;
+      var horiz = (x % 2 === 1 && y % 2 === 0 && walkable(m, x - 1, y) && walkable(m, x + 1, y));
+      var vert = (y % 2 === 1 && x % 2 === 0 && walkable(m, x, y - 1) && walkable(m, x, y + 1));
+      if (horiz || vert) { m.grid[m.idx(x, y)] = 0; made++; }
+    }
+  }
+
   function hasLine(a, b, m) {
-    // grid supercover check
     var ax = a.x, ay = a.y, bx = b.x, by = b.y;
     var dx = Math.abs(bx - ax), dy = Math.abs(by - ay);
     var sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;
     var err = dx - dy, x = ax, y = ay, guard = 0;
-    while (guard++ < 200) {
+    while (guard++ < 240) {
       if (x === bx && y === by) return true;
       if (!(x === ax && y === ay) && !walkable(m, x, y)) return false;
       var e2 = 2 * err;
@@ -238,14 +302,56 @@
     return false;
   }
 
+  function pathTo(sx, sy, tx, ty, limit) {
+    var m = maze;
+    if (!walkable(m, tx, ty)) return null;
+    var n = m.cols * m.rows;
+    var prev = new Int32Array(n).fill(-2);
+    var q = [m.idx(sx, sy)];
+    prev[q[0]] = -1;
+    var head = 0, found = false;
+    var goal = m.idx(tx, ty);
+    var budget = limit || 1200;
+    while (head < q.length && head < budget) {
+      var cur = q[head++];
+      if (cur === goal) { found = true; break; }
+      var cx = cur % m.cols, cy = (cur / m.cols) | 0;
+      for (var i = 0; i < 4; i++) {
+        var nx = cx + (i === 0 ? 1 : i === 1 ? -1 : 0);
+        var ny = cy + (i === 2 ? 1 : i === 3 ? -1 : 0);
+        if (!walkable(m, nx, ny)) continue;
+        var ni = m.idx(nx, ny);
+        if (prev[ni] !== -2) continue;
+        prev[ni] = cur;
+        q.push(ni);
+      }
+    }
+    if (!found) return null;
+    var path = [];
+    var walk = goal;
+    while (walk !== -1 && prev[walk] !== -1) {
+      path.push({ x: walk % m.cols, y: (walk / m.cols) | 0 });
+      walk = prev[walk];
+    }
+    path.reverse();
+    return path;
+  }
+
+  function dirBetween(ax, ay, bx, by) {
+    if (bx > ax) return 'right';
+    if (bx < ax) return 'left';
+    if (by > ay) return 'down';
+    return 'up';
+  }
+
   // ---------------------------------------------------------- level
-  function buildLevel(level) {
-    var cols = Math.min(17 + (level - 1) * 2, 37);
-    var rows = Math.min(15 + (level - 1) * 2, 31);
+  function buildLevel(level, seed) {
+    RNG = mulberry32(hashSeed(seed >>> 0, level * 7919));
+    var cols = Math.min(15 + (level - 1) * 2, 35);
+    var rows = Math.min(13 + (level - 1) * 2, 29);
     var m = genMaze(cols, rows);
-    carveRooms(m, Math.min(4 + Math.floor(level / 2), 8));
-    // knock out extra doorways so the halls connect instead of dead-ending
-    openExtraDoors(m, Math.floor(m.cols * m.rows / 90));
+    carveRooms(m, Math.min(4 + Math.floor(level / 2), 9));
+    openExtraDoors(m, Math.floor(m.cols * m.rows / 70));
     m.grid[m.idx(1, 1)] = 0;
     var dist = bfs(m, 1, 1);
 
@@ -279,15 +385,16 @@
     return {
       cols: m.cols, rows: m.rows, grid: m.grid, idx: m.idx, dist: dist,
       start: { x: 1, y: 1 }, exit: exitCell, keyChest: keyChestCell,
-      level: level, cells: cells
+      level: level, cells: cells, seed: seed
     };
   }
 
+  // ---------------------------------------------------------- populate
   function populate(lv) {
     var m = maze;
     var used = {};
     function take(minD) {
-      for (var t = 0; t < 400; t++) {
+      for (var t = 0; t < 500; t++) {
         var c = m.cells[1 + rnd(m.cells.length - 1)];
         if (!c) continue;
         if (minD && c.d < minD) continue;
@@ -302,222 +409,1337 @@
     }
 
     monsters = []; pickups = []; chests = []; traps = []; props = []; lurkers = [];
+    projectiles = []; particles = []; floats = [];
 
     used[m.keyChest.x + ',' + m.keyChest.y] = 1;
-    chests.push({ cx: m.keyChest.x, cy: m.keyChest.y, open: false, kind: 'key', openT: 0 });
+    chests.push({ id: 'k' + m.keyChest.x + '_' + m.keyChest.y, cx: m.keyChest.x, cy: m.keyChest.y, open: false, kind: 'key', openT: 0 });
 
-    var lootN = Math.min(2 + Math.floor(lv / 2), 5);
+    // weapon / loot chests
+    var lootN = Math.min(3 + Math.floor(lv / 2), 7);
+    var weaponPool = shuffle(Object.keys(WEAPONS).filter(function (k) { return k !== STARTER; }));
     for (var i = 0; i < lootN; i++) {
-      var c = take(4); if (!c) break;
-      chests.push({ cx: c.x, cy: c.y, open: false, kind: 'loot', openT: 0 });
+      var c = take(3); if (!c) break;
+      var kind = 'loot';
+      if (i < 3 && weaponPool.length) kind = 'weapon';
+      chests.push({
+        id: 'c' + c.x + '_' + c.y, cx: c.x, cy: c.y, open: false, kind: kind, openT: 0,
+        weapon: kind === 'weapon' ? weaponPool.pop() : null
+      });
     }
 
     var batN = Math.min(2 + Math.floor(lv / 2), 5);
     for (var b = 0; b < batN; b++) {
       var cb = take(3); if (!cb) break;
-      pickups.push({ cx: cb.x, cy: cb.y, type: 'battery', t: Math.random() * 6, pop: 0 });
+      pickups.push({ cx: cb.x, cy: cb.y, type: 'battery', t: rf() * 6, pop: 0 });
     }
-    var coinN = Math.min(3 + lv, 9);
+    // ammo caches
+    var ammoKinds = ['bolt', 'bullet', 'shell', 'flare', 'molotov'];
+    var ammoN = Math.min(3 + Math.floor(lv / 2), 8);
+    for (var a = 0; a < ammoN; a++) {
+      var ca = take(2); if (!ca) break;
+      pickups.push({ cx: ca.x, cy: ca.y, type: 'ammo', ammo: pick(ammoKinds), t: rf() * 6, pop: 0 });
+    }
+    var coinN = Math.min(4 + lv, 11);
     for (var ci = 0; ci < coinN; ci++) {
       var cc = take(2); if (!cc) break;
-      pickups.push({ cx: cc.x, cy: cc.y, type: 'coin', t: Math.random() * 6, pop: 0 });
+      pickups.push({ cx: cc.x, cy: cc.y, type: 'coin', t: rf() * 6, pop: 0 });
     }
     var cp = take(3);
     if (cp) pickups.push({ cx: cp.x, cy: cp.y, type: 'potion', t: 0, pop: 0 });
 
-    var trapN = Math.min(2 + Math.floor(lv / 2), 11);
+    var trapN = Math.min(2 + Math.floor(lv / 2), 12);
     for (var t2 = 0; t2 < trapN; t2++) {
-      var ct = take(4); if (!ct) break;
-      traps.push({ cx: ct.x, cy: ct.y, cool: 0, armed: true, warn: 0, t: Math.random() * 3 });
+      var ct = take(3); if (!ct) break;
+      traps.push({ cx: ct.x, cy: ct.y, cool: 0, warn: 0, seen: false });
     }
 
-    // ---- monsters: three distinct archetypes
+    // ---- beasts
     var spawnCells = m.cells.filter(function (c) {
-      return c.d > 5 && gridDist(c.x, c.y, m.start.x, m.start.y) > 5;
+      return c.d > 5 && gridDist(c.x, c.y, m.start.x, m.start.y) > 6;
     });
     shuffle(spawnCells);
-    var count = Math.min(3 + Math.floor(lv / 2), 8);
+    var count = Math.min(3 + Math.floor(lv / 2), 9);
     var types = ['stalker', 'prowler', 'charger'];
     var spawned = 0;
     for (var mi = 0; mi < spawnCells.length && spawned < count; mi++) {
       var cm = spawnCells[mi];
       if (used[cm.x + ',' + cm.y]) continue;
-      if (gridDist(cm.x, cm.y, m.start.x, m.start.y) < 5) continue;
       used[cm.x + ',' + cm.y] = 1;
-      monsters.push(makeMonster(types[spawned % 3], cm.x, cm.y));
+      monsters.push(makeMonster(types[spawned % 3], cm.x, cm.y, spawned));
       spawned++;
-    }
-    // fallback: if the map is very tight, still guarantee at least two beasts
-    if (spawned < 2) {
-      for (var fi = 0; fi < m.cells.length && spawned < 2; fi++) {
-        var fc = m.cells[fi];
-        if (fc.x === m.start.x && fc.y === m.start.y) continue;
-        if (monsters.some(function (o) { return o.cx === fc.x && o.cy === fc.y; })) continue;
-        monsters.push(makeMonster(types[spawned % 3], fc.x, fc.y));
-        spawned++;
-      }
     }
 
     // ---- decorations
     var decor = [P.pillar, P.brazier, P.statue, P.barrel, P.crate, P.cobweb, P.skulls,
       P.bones, P.rubble, P.moss, P.puddle, P.gargoyle, P.barrelBroken, P.crateBroken,
-      P.skullsBig, P.rubbleSmall];
-    var decorN = 20 + Math.min(lv * 3, 22);
+      P.skullsBig, P.rubbleSmall, P.chainWall, P.barricade];
+    var decorN = 22 + Math.min(lv * 3, 24);
     for (var di = 0; di < decorN; di++) {
       var cd = take(2); if (!cd) break;
       var spr = pick(decor);
-      var flat = (spr === P.cobweb || spr === P.moss || spr === P.puddle || spr === P.bones);
-      props.push({ cx: cd.x, cy: cd.y, spr: spr, flat: flat, burn: spr === P.brazier });
-    }
-
-    // ---- watchers lurking in the void outside the dungeon
-    var per = [];
-    for (var li = 0; li < 10; li++) {
-      var side = li % 4, px2, py2;
-      if (side === 0) { px2 = -1.2 - Math.random() * 2.4; py2 = Math.random() * m.rows; }
-      else if (side === 1) { px2 = m.cols + Math.random() * 2.4; py2 = Math.random() * m.rows; }
-      else if (side === 2) { px2 = Math.random() * m.cols; py2 = -1.2 - Math.random() * 2.4; }
-      else { px2 = Math.random() * m.cols; py2 = m.rows + Math.random() * 2.4; }
-      per.push({
-        gx: px2, gy: py2, seed: Math.random() * 100,
-        blink: Math.random() * 3, scale: 0.85 + Math.random() * 0.55
+      var flat = (spr === P.cobweb || spr === P.moss || spr === P.puddle || spr === P.bones || spr === P.rubbleSmall);
+      props.push({
+        cx: cd.x, cy: cd.y, spr: spr, flat: flat,
+        burn: spr === P.brazier, twinkle: rf() * 6
       });
     }
+    // warm torch props along some corridors for readable light pools
+    var torchN = Math.min(4 + Math.floor(lv / 2), 10);
+    for (var tn = 0; tn < torchN; tn++) {
+      var cw = take(3); if (!cw) break;
+      props.push({ cx: cw.x, cy: cw.y, spr: P.torch, flat: false, burn: true, wallTorch: true, twinkle: rf() * 6 });
+    }
+
+    // ---- watchers in the void
+    var per = [];
+    for (var li = 0; li < 9; li++) {
+      var side = li % 4, px2, py2;
+      if (side === 0) { px2 = -1.4 - rf() * 3.2; py2 = rf() * m.rows; }
+      else if (side === 1) { px2 = m.cols + rf() * 3.2; py2 = rf() * m.rows; }
+      else if (side === 2) { px2 = rf() * m.cols; py2 = -1.4 - rf() * 3.2; }
+      else { px2 = rf() * m.cols; py2 = m.rows + rf() * 3.2; }
+      per.push({ gx: px2, gy: py2, seed: rf() * 100, scale: 0.7 + rf() * 0.5 });
+    }
     lurkers = per;
+
+    explored = new Uint8Array(m.cols * m.rows);
   }
 
-  function makeMonster(type, cx, cy) {
-    // huntStep is deliberately slower than the player's MOVE_MS (205),
-    // so a running player always out-paces a beast in a straight corridor.
+  function makeMonster(type, cx, cy, uid) {
     var cfg = {
-      stalker: { step: 360, huntStep: 268, sight: 6.2 },
-      prowler: { step: 340, huntStep: 300, sight: 4.2 },
-      charger: { step: 400, huntStep: 330, sight: 3.4 }
+      stalker: { step: 360, huntStep: 265, sight: 6.4, hp: 5 },
+      prowler: { step: 340, huntStep: 300, sight: 4.6, hp: 4 },
+      charger: { step: 400, huntStep: 320, sight: 3.8, hp: 7 }
     }[type];
     return {
-      type: type, cx: cx, cy: cy,
-      x: isoX(cx, cy), y: isoY(cx, cy),
-      fx: cx, fy: cy,
-      dir: pick(['up', 'down', 'left', 'right']),
-      moving: false, t: 0, from: null, to: null,
+      uid: uid, type: type, cx: cx, cy: cy,
+      fx: cx, fy: cy, ax: cx, ay: cy,
+      dir: pick(DIRS), moving: false, t: 0,
       stepMs: cfg.step, idleStep: cfg.step, huntStep: cfg.huntStep,
-      site: cfg.sight, state: 'idle', wait: 400 + Math.random() * 900,
-      phase: Math.random() * 100, anim: Math.random() * 4,
+      site: cfg.sight, hp: cfg.hp, maxHp: cfg.hp,
+      state: 'idle', wait: 400 + rf() * 900,
+      phase: rf() * 100, anim: rf() * 4,
       anchor: { x: cx, y: cy }, patrol: [], pIdx: 0,
-      huntT: 0, target: null, repathT: 0, restT: 0, alive: true, hitBob: 0,
-      attackCd: 0, strikeT: 0
+      huntT: 0, lastSeen: null, memory: 0, repathT: 0, restT: 0,
+      attackCd: 0, strikeT: 0, hitFlash: 0, deadT: 0,
+      tx: cx, ty: cy, rx: cx, ry: cy   // network targets (client mode)
     };
   }
 
-  function startLevel(lv, keepStats) {
-    maze = (nextMaze && nextMaze.level === lv) ? nextMaze : buildLevel(lv);
-    nextMaze = buildLevel(lv + 1);
-    S.level = lv;
-    S.hasKey = false;
-    S.time = 0;
-    invuln = 1.1;
-    if (!keepStats) { S.battery = 100; S.coins = 0; S.hp = S.maxHp; }
-    S.battery = Math.max(S.battery, 55);
-    populate(lv);
-    player = {
-      cx: maze.start.x, cy: maze.start.y,
-      fx: maze.start.x, fy: maze.start.y,
-      x: isoX(maze.start.x, maze.start.y), y: isoY(maze.start.x, maze.start.y),
-      dir: 'down', moving: false, t: 0, from: null, to: null,
-      fromG: null, toG: null, frame: 0, anim: 0, bump: 0, stepMs: MOVE_MS
+  // ---------------------------------------------------------- particles
+  function spawnParticle(kind, wx, wy, opts) {
+    opts = opts || {};
+    var p = {
+      kind: kind, x: wx, y: wy,
+      vx: opts.vx || 0, vy: opts.vy || 0,
+      life: opts.life || 0.6, maxLife: opts.life || 0.6,
+      size: opts.size || 18, rot: opts.rot || 0, spin: opts.spin || 0,
+      spr: opts.spr || null, color: opts.color || '#ffcf7a',
+      grav: opts.grav == null ? 0 : opts.grav,
+      glow: opts.glow !== false
     };
-    for (var i = 0; i < monsters.length; i++) seedPatrol(monsters[i]);
-    elLevel.textContent = String(S.level);
-    elTime.textContent = '0:00';
-    updateHud();
-    snapCamera();
-    makeDust();
+    particles.push(p);
+    if (particles.length > 320) particles.shift();
+    return p;
   }
 
-  function rebuuildNext() { /* kept for clarity of level flow */ }
+  function spawnBurst(kind, cx, cy, n) {
+    var wx = isoX(cx, cy), wy = isoY(cx, cy) - 20;
+    for (var i = 0; i < n; i++) {
+      spawnParticle('spark', wx, wy, {
+        vx: (rf() - 0.5) * 190, vy: -rf() * 150 - 20,
+        life: 0.5 + rf() * 0.6, size: 3, color: kind === 'blood' ? '#c4342a' : '#ffd06a',
+        grav: 300
+      });
+    }
+  }
 
-  // ---------------------------------------------------------- pathfinding
-  function pathTo(sx, sy, tx, ty, limit) {
-    var m = maze;
-    if (!walkable(m, tx, ty)) return null;
-    var n = m.cols * m.rows;
-    var prev = new Int32Array(n).fill(-2);
-    var q = [m.idx(sx, sy)];
-    prev[q[0]] = -1;
-    var head = 0, found = false;
-    var goal = m.idx(tx, ty);
-    var budget = limit || 900;
-    while (head < q.length && head < budget) {
-      var cur = q[head++];
-      if (cur === goal) { found = true; break; }
-      var cx = cur % m.cols, cy = (cur / m.cols) | 0;
-      for (var i = 0; i < 4; i++) {
-        var nx = cx + (i === 0 ? 1 : i === 1 ? -1 : 0);
-        var ny = cy + (i === 2 ? 1 : i === 3 ? -1 : 0);
-        if (!walkable(m, nx, ny)) continue;
-        var ni = m.idx(nx, ny);
-        if (prev[ni] !== -2) continue;
-        prev[ni] = cur;
-        q.push(ni);
+  function floatText(text, wx, wy, color) {
+    floats.push({ text: text, x: wx, y: wy, life: 1.2, color: color || '#ffe6a8' });
+    if (floats.length > 24) floats.shift();
+  }
+  // ---------------------------------------------------------- textures
+  function buildTextures() {
+    // ---- FLOOR: warm, lamp-lit sandstone. Deliberately the brightest surface
+    // in the world so walkable space reads instantly against cold wall tops.
+    TEX.floor = [];
+    for (var i = 0; i < 8; i++) {
+      var cv = document.createElement('canvas');
+      cv.width = HW * 2; cv.height = HH * 2;
+      var g = cv.getContext('2d');
+      g.save();
+      g.beginPath();
+      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
+      g.closePath();
+      g.clip();
+
+      g.drawImage(IMG.tiles, i * SRC, 0, SRC, SRC, 0, 0, HW * 2, HH * 2);
+
+      // warm multiply pass — pulls the grey atlas toward torch-lit stone
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = 'rgb(212,178,138)';
+      g.fillRect(0, 0, HW * 2, HH * 2);
+
+      // lift the upper-left toward the lamp, sink the far corner
+      g.globalCompositeOperation = 'source-over';
+      var warm = g.createLinearGradient(0, 0, HW * 1.7, HH * 2);
+      warm.addColorStop(0, 'rgba(255,226,168,0.34)');
+      warm.addColorStop(0.40, 'rgba(226,180,120,0.14)');
+      warm.addColorStop(1, 'rgba(26,20,16,0.40)');
+      g.fillStyle = warm;
+      g.fillRect(0, 0, HW * 2, HH * 2);
+
+      // saturation nudge so the moss/sand pockets stay visible
+      g.globalCompositeOperation = 'overlay';
+      g.fillStyle = 'rgba(196,150,96,0.14)';
+      g.fillRect(0, 0, HW * 2, HH * 2);
+      g.restore();
+
+      // grout + a lit edge on the two camera-facing sides
+      g.globalCompositeOperation = 'source-over';
+      g.strokeStyle = 'rgba(24,17,12,0.85)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
+      g.closePath();
+      g.stroke();
+      g.strokeStyle = 'rgba(255,238,200,0.24)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(HW, 1); g.lineTo(1, HH);
+      g.stroke();
+      TEX.floor.push(cv);
+    }
+
+    // ---- WALL FACES: opaque brickwork. Each face is flattened onto a solid
+    // base colour first, so the atlas' feathered alpha cannot make the wall
+    // see-through, then shaded top→bottom.
+    function faceMake(cellCol, baseTint, dark, bright) {
+      var cv = document.createElement('canvas');
+      cv.width = HW + 2; cv.height = WALL_H;
+      var g = cv.getContext('2d');
+
+      // solid base — guarantees full opacity before anything else happens
+      g.fillStyle = baseTint;
+      g.fillRect(0, 0, cv.width, cv.height);
+
+      // brick grain, slightly overscanned so the feathered edge lands off-canvas
+      g.globalAlpha = 0.88;
+      g.drawImage(IMG.tiles, cellCol * SRC + 2, SRC + 2, SRC - 4, SRC - 4, -2, -3, cv.width + 4, cv.height + 6);
+      g.globalAlpha = 1;
+
+      g.globalCompositeOperation = 'source-atop';
+      var vg = g.createLinearGradient(0, 0, 0, WALL_H);
+      vg.addColorStop(0, 'rgba(214,230,252,' + bright + ')');
+      vg.addColorStop(0.16, 'rgba(0,0,0,0.05)');
+      vg.addColorStop(0.72, 'rgba(0,0,0,0.18)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.48)');
+      g.fillStyle = vg;
+      g.fillRect(0, 0, cv.width, cv.height);
+      if (dark > 0) {
+        g.fillStyle = 'rgba(12,20,34,' + dark + ')';
+        g.fillRect(0, 0, cv.width, cv.height);
       }
+      g.globalCompositeOperation = 'source-over';
+
+      // brick courses so the scale reads at a glance
+      g.strokeStyle = 'rgba(9,13,21,0.38)';
+      g.lineWidth = 1;
+      for (var y = 12; y < WALL_H; y += 12) {
+        g.beginPath(); g.moveTo(0, y); g.lineTo(cv.width, y); g.stroke();
+      }
+      // vertical joints, offset per course
+      g.strokeStyle = 'rgba(9,13,21,0.24)';
+      for (var r2 = 0, yy = 0; yy < WALL_H; yy += 12, r2++) {
+        for (var xx = (r2 % 2 ? 11 : 22); xx < cv.width; xx += 22) {
+          g.beginPath(); g.moveTo(xx, yy); g.lineTo(xx, Math.min(yy + 12, WALL_H)); g.stroke();
+        }
+      }
+      return cv;
     }
-    if (!found) return null;
-    var path = [];
-    var walk = goal;
-    while (walk !== -1 && prev[walk] !== -1) {
-      path.push({ x: walk % m.cols, y: (walk / m.cols) | 0 });
-      walk = prev[walk];
+    // +y face: the shadow side. +x face: catches the lamp.
+    TEX.faceA = faceMake(0, '#2b3446', 0.16, 0.06);
+    TEX.faceB = faceMake(1, '#3a465c', 0.00, 0.18);
+
+    // ---- WALL CAP: an opaque, lit stone slab. Several shades are baked so
+    // adjacent blocks never fuse into one flat plane.
+    function capMake(shade, seed) {
+      var cv = document.createElement('canvas');
+      cv.width = HW * 2; cv.height = HH * 2;
+      var g = cv.getContext('2d');
+      g.save();
+      g.beginPath();
+      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
+      g.closePath();
+      g.clip();
+
+      // solid, fully opaque slate — no atlas alpha can leak through
+      g.fillStyle = shade;
+      g.fillRect(0, 0, HW * 2, HH * 2);
+
+      // masonry grain, kept dense enough to kill the "flat glass" look
+      g.globalAlpha = 0.66;
+      g.drawImage(IMG.tiles, 6 * SRC, 0, SRC, SRC, -1, -1, HW * 2 + 2, HH * 2 + 2);
+      g.globalAlpha = 1;
+
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = 'rgb(178,196,224)';
+      g.fillRect(0, 0, HW * 2, HH * 2);
+
+      g.globalCompositeOperation = 'source-over';
+      var tg = g.createLinearGradient(0, 0, HW * 1.8, HH * 2);
+      tg.addColorStop(0, 'rgba(214,232,255,0.22)');
+      tg.addColorStop(0.36, 'rgba(130,150,180,0.06)');
+      tg.addColorStop(1, 'rgba(8,12,20,0.38)');
+      g.fillStyle = tg;
+      g.fillRect(0, 0, HW * 2, HH * 2);
+
+      for (var q = 0; q < 34; q++) {
+        var hr = hash2(seed + q * 7, q * 13);
+        g.fillStyle = 'rgba(' + (hr > 0.5 ? '12,17,26,' : '196,212,238,') + (0.04 + hr * 0.10) + ')';
+        g.fillRect(hr * HW * 2, (1 - hr) * HH * 2, 1 + (q % 3), 1 + (q % 2));
+      }
+      g.restore();
+
+      g.strokeStyle = 'rgba(5,8,13,0.95)';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
+      g.closePath();
+      g.stroke();
+
+      // near-left edges catch the lamp: this is the cue that says "wall top"
+      g.strokeStyle = 'rgba(206,228,255,0.62)';
+      g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(0, HH); g.lineTo(HW, 0); g.lineTo(HW * 2, HH);
+      g.stroke();
+      return cv;
     }
-    path.reverse();
-    return path;
+    TEX.cap = [
+      capMake('#4b596f', 11),
+      capMake('#43506a', 23),
+      capMake('#525f74', 37),
+      capMake('#475468', 53)
+    ];
+
+    // ---- radial dot for glows
+    var dot = document.createElement('canvas');
+    dot.width = dot.height = 32;
+    var dg = dot.getContext('2d');
+    var rg = dg.createRadialGradient(16, 16, 0, 16, 16, 16);
+    rg.addColorStop(0, 'rgba(255,255,255,1)');
+    rg.addColorStop(0.35, 'rgba(255,255,255,0.6)');
+    rg.addColorStop(1, 'rgba(255,255,255,0)');
+    dg.fillStyle = rg;
+    dg.fillRect(0, 0, 32, 32);
+    TEX.dot = dot;
   }
 
-  function dirBetween(ax, ay, bx, by) {
-    if (bx > ax) return 'right';
-    if (bx < ax) return 'left';
-    if (by > ay) return 'down';
-    return 'up';
-  }
-
-  // ---------------------------------------------------------- camera
+  // ---------------------------------------------------------- camera / view
   function viewSize() { return { w: canvas.width / view.dpr, h: canvas.height / view.dpr }; }
+
+  function resize() {
+    view.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * view.dpr);
+    canvas.height = Math.floor(window.innerHeight * view.dpr);
+    canvas.style.width = window.innerWidth + 'px';
+    canvas.style.height = window.innerHeight + 'px';
+    lightCanvas.width = Math.max(2, Math.ceil(canvas.width / 2));
+    lightCanvas.height = Math.max(2, Math.ceil(canvas.height / 2));
+    recomputeZoom();
+    if (miniCanvas) {
+      var s = miniCanvas.clientWidth || 148;
+      miniCanvas.width = Math.floor(s * view.dpr);
+      miniCanvas.height = Math.floor(s * view.dpr);
+    }
+  }
 
   function recomputeZoom() {
     var vs = viewSize();
-    // keep roughly 11-13 tiles visible horizontally on desktop, fewer on phones
-    var zx = vs.w / (HW * 2 * 9.2);
-    var zy = vs.h / (HH * 2 * 7.4);
-    view.zoom = clamp(Math.min(zx, zy), 0.62, 1.55);
-  }
-
-  function worldToScreen(wx, wy) {
-    var vs = viewSize();
-    return {
-      x: (wx - cam.x) * view.zoom + vs.w / 2,
-      y: (wy - cam.y) * view.zoom + vs.h / 2
-    };
+    var zx = vs.w / (HW * 2 * 8.4);
+    var zy = vs.h / (HH * 2 * 6.6);
+    view.zoom = clamp(Math.min(zx, zy), 0.58, 1.5);
   }
 
   function targetCam() {
     if (!player) return { x: 0, y: 0 };
-    return { x: isoX(player.fx, player.fy), y: isoY(player.fx, player.fy) - 12 };
+    return { x: isoX(player.fx, player.fy), y: isoY(player.fx, player.fy) - 18 };
   }
-  function snapCamera() {
-    var t = targetCam();
-    cam.x = t.x; cam.y = t.y;
-  }
+  function snapCamera() { var t = targetCam(); cam.x = t.x; cam.y = t.y; }
   function updateCamera(dt) {
     var t = targetCam();
-    var k = 1 - Math.pow(0.0009, dt / 1000);
+    var k = 1 - Math.pow(0.0008, dt / 1000);
     cam.x = lerp(cam.x, t.x, k);
     cam.y = lerp(cam.y, t.y, k);
   }
 
+  function setWorldTransform() {
+    var vs = viewSize();
+    var sx = 0, sy = 0;
+    if (shake > 0.2) {
+      sx = (Math.random() - 0.5) * shake;
+      sy = (Math.random() - 0.5) * shake;
+    }
+    ctx.setTransform(
+      view.dpr * view.zoom, 0, 0, view.dpr * view.zoom,
+      view.dpr * (vs.w / 2 - cam.x * view.zoom + sx),
+      view.dpr * (vs.h / 2 - cam.y * view.zoom + sy)
+    );
+  }
+
+  function visibleRange() {
+    var vs = viewSize(), z = view.zoom;
+    var minGX = 1e9, maxGX = -1e9, minGY = 1e9, maxGY = -1e9;
+    var corners = [[0, 0], [vs.w, 0], [0, vs.h], [vs.w, vs.h]];
+    for (var i = 0; i < 4; i++) {
+      var wx = (corners[i][0] - vs.w / 2) / z + cam.x;
+      var wy = (corners[i][1] - vs.h / 2) / z + cam.y;
+      var gx = (wx / HW + wy / HH) / 2;
+      var gy = (wy / HH - wx / HW) / 2;
+      minGX = Math.min(minGX, gx); maxGX = Math.max(maxGX, gx);
+      minGY = Math.min(minGY, gy); maxGY = Math.max(maxGY, gy);
+    }
+    return {
+      x0: clamp(Math.floor(minGX) - 3, -2, maze.cols + 1),
+      x1: clamp(Math.ceil(maxGX) + 3, -2, maze.cols + 1),
+      y0: clamp(Math.floor(minGY) - 3, -2, maze.rows + 1),
+      y1: clamp(Math.ceil(maxGY) + 3, -2, maze.rows + 1)
+    };
+  }
+
+  // ---------------------------------------------------------- world draw
+  function drawFloorTile(gx, gy) {
+    var x = isoX(gx, gy), y = isoY(gx, gy);
+    var h = hash2(Math.round(gx * 13 + 7), Math.round(gy * 19 + 3));
+    var t = TEX.floor[Math.floor(h * TEX.floor.length) % TEX.floor.length];
+    ctx.drawImage(t, x - HW, y - HH, HW * 2, HH * 2);
+  }
+
+  function isWall(gx, gy) {
+    if (!maze) return true;
+    if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) return true;
+    return maze.grid[maze.idx(gx, gy)] === 1;
+  }
+
+  // Only the block(s) that would actually cover the hero fade out: a wall that
+  // sits one step deeper along BOTH axes. Anything looser turns whole rooms
+  // into translucent mush.
+  function wallOccludes(gx, gy) {
+    if (!player) return false;
+    return (gx === player.cx + 1 && gy === player.cy + 1);
+  }
+
+  function drawWallBlock(gx, gy) {
+    var x = isoX(gx, gy), y = isoY(gx, gy);
+    var topY = y - WALL_H;
+    var occl = wallOccludes(gx, gy);
+    if (occl) { ctx.save(); ctx.globalAlpha = 0.34; }
+
+    if (!isWall(gx, gy + 1)) {
+      ctx.save();
+      ctx.translate(x + HW, topY);
+      ctx.transform(-1, HH / HW, 0, 1, 0, 0);
+      ctx.drawImage(TEX.faceA, 0, 0, HW + 1, WALL_H);
+      ctx.restore();
+    }
+    if (!isWall(gx - 1, gy)) {
+      ctx.save();
+      ctx.translate(x - HW, topY);
+      ctx.transform(1, HH / HW, 0, 1, 0, 0);
+      ctx.drawImage(TEX.faceB, 0, 0, HW + 1, WALL_H);
+      ctx.restore();
+    }
+
+    ctx.drawImage(TEX.cap[Math.floor(hash2(Math.round(gx * 31 + 5), Math.round(gy * 17 + 11)) * TEX.cap.length) % TEX.cap.length],
+      x - HW, topY - HH, HW * 2, HH * 2);
+
+    // crisp silhouettes keep the block readable against neighbours
+    ctx.strokeStyle = 'rgba(5,7,12,0.9)';
+    ctx.lineWidth = 1.2;
+    if (!isWall(gx, gy + 1)) {
+      ctx.beginPath();
+      ctx.moveTo(x + HW, topY);
+      ctx.lineTo(x, topY + HH);
+      ctx.lineTo(x, topY + HH + WALL_H);
+      ctx.lineTo(x + HW, topY + WALL_H);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    if (!isWall(gx - 1, gy)) {
+      ctx.beginPath();
+      ctx.moveTo(x - HW, topY);
+      ctx.lineTo(x, topY + HH);
+      ctx.lineTo(x, topY + HH + WALL_H);
+      ctx.lineTo(x - HW, topY + WALL_H);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    // bright top rim — the main thing that stops walls blending together
+    ctx.strokeStyle = 'rgba(198,214,236,0.22)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x - HW, topY + HH);
+    ctx.lineTo(x, topY);
+    ctx.lineTo(x + HW, topY + HH);
+    ctx.stroke();
+
+    if (occl) ctx.restore();
+  }
+
+  var CELL_PROP = 86;
+
+  function drawShadow(x, y, rx, ry, a) {
+    ctx.fillStyle = 'rgba(4,5,9,' + (a == null ? 0.34 : a) + ')';
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawProp(pr) {
+    var x = isoX(pr.cx, pr.cy), y = isoY(pr.cx, pr.cy);
+    var s = CELL_PROP;
+    if (pr.flat) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(IMG.props, pr.spr[0] * SRC, pr.spr[1] * SRC, SRC, SRC,
+        x - s * 0.5, y - s * 0.30, s, s * 0.66);
+      ctx.restore();
+      return;
+    }
+    drawShadow(x, y + HH * 0.08, s * 0.27, HH * 0.30, 0.30);
+    ctx.drawImage(IMG.props, pr.spr[0] * SRC, pr.spr[1] * SRC, SRC, SRC,
+      x - s * 0.42, y - s * 0.74, s * 0.84, s * 0.84);
+    // small flame flicker above lit props
+    if (pr.burn) {
+      var t = performance.now() * 0.001;
+      var fl = 0.55 + Math.sin(t * 7 + pr.twinkle) * 0.18 + Math.sin(t * 13.7 + pr.twinkle) * 0.1;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var fy = y - s * 0.56;
+      var g = ctx.createRadialGradient(x, fy, 0, x, fy, 15 + fl * 7);
+      g.addColorStop(0, 'rgba(255,236,180,' + (0.8 * fl) + ')');
+      g.addColorStop(0.45, 'rgba(255,158,60,' + (0.4 * fl) + ')');
+      g.addColorStop(1, 'rgba(255,110,20,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, fy, 16 + fl * 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawChest(ch) {
+    var x = isoX(ch.cx, ch.cy), y = isoY(ch.cx, ch.cy);
+    var s = 74;
+    var cell = ch.open ? I.chestOpen : (ch.kind === 'key' ? I.chestLocked : I.chest);
+    var bob = (ch.kind === 'key' && !ch.open) ? Math.sin(performance.now() * 0.0026) * 2 : 0;
+    drawShadow(x, y + HH * 0.08, s * 0.26, HH * 0.30, 0.34);
+
+    if (!ch.open && ch.kind === 'key') {
+      var pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.003);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var g = ctx.createRadialGradient(x, y - s * 0.26, 0, x, y - s * 0.26, s * 0.9);
+      g.addColorStop(0, 'rgba(255,206,110,' + (0.22 + pulse * 0.24) + ')');
+      g.addColorStop(1, 'rgba(255,150,40,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y - s * 0.2, s * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (!ch.open && ch.kind === 'weapon') {
+      // weapon chests get a cool steel glimmer so players spot them
+      var pw = 0.5 + 0.5 * Math.sin(performance.now() * 0.004 + ch.cx);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var gw = ctx.createRadialGradient(x, y - s * 0.24, 0, x, y - s * 0.24, s * 0.8);
+      gw.addColorStop(0, 'rgba(150,205,255,' + (0.14 + pw * 0.16) + ')');
+      gw.addColorStop(1, 'rgba(90,150,255,0)');
+      ctx.fillStyle = gw;
+      ctx.beginPath();
+      ctx.arc(x, y - s * 0.18, s * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.drawImage(IMG.items, cell[0] * SRC, cell[1] * SRC, SRC, SRC,
+      x - s * 0.42, y - s * 0.66 + bob, s * 0.84, s * 0.84);
+
+    if (ch.open && ch.openT < 900) {
+      var a = 1 - ch.openT / 900;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var g2 = ctx.createRadialGradient(x, y - s * 0.3, 0, x, y - s * 0.3, s * 0.95);
+      g2.addColorStop(0, 'rgba(255,228,150,' + (a * 0.55) + ')');
+      g2.addColorStop(1, 'rgba(255,170,60,0)');
+      ctx.fillStyle = g2;
+      ctx.beginPath();
+      ctx.arc(x, y - s * 0.3, s * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function pickupSprite(it) {
+    if (it.type === 'battery') return I.battery;
+    if (it.type === 'potion') return I.potionRed;
+    if (it.type === 'coin') return I.coinBag;
+    if (it.type === 'ammo') {
+      if (it.ammo === 'bolt') return I.keySilver; // handled by weapon atlas fallback below
+      return I.batteryPack;
+    }
+    return I.coinBag;
+  }
+
+  function drawPickup(it) {
+    var x = isoX(it.cx, it.cy), y = isoY(it.cx, it.cy);
+    var now = performance.now() * 0.001;
+    var bob = Math.sin(now * 2.3 + it.t) * 3.2;
+    var glowCol = '255,200,90';
+    var size = 52;
+
+    if (it.type === 'ammo') {
+      glowCol = '255,176,90';
+      size = 46;
+    } else if (it.type === 'battery') {
+      glowCol = '150,230,180';
+    } else if (it.type === 'potion') {
+      glowCol = '255,120,120';
+    }
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var g = ctx.createRadialGradient(x, y, 0, x, y, size * 1.15);
+    g.addColorStop(0, 'rgba(' + glowCol + ',0.30)');
+    g.addColorStop(1, 'rgba(' + glowCol + ',0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(x, y, size * 1.15, size * 0.62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (it.type === 'ammo' && IMG.weapons) {
+      var cellA = W[AMMO_ICON[it.ammo]] || W.shells;
+      ctx.drawImage(IMG.weapons, cellA[0] * SRC, cellA[1] * SRC, SRC, SRC,
+        x - size * 0.38, y - size * 0.74 + bob, size * 0.76, size * 0.76);
+    } else {
+      var spr = pickupSprite(it);
+      var sz = it.type === 'coin' ? 42 : 52;
+      ctx.drawImage(IMG.items, spr[0] * SRC, spr[1] * SRC, SRC, SRC,
+        x - sz * 0.35, y - sz * 0.7 + bob, sz * 0.7, sz * 0.7);
+    }
+  }
+
+  function drawTrap(tr) {
+    var x = isoX(tr.cx, tr.cy), y = isoY(tr.cx, tr.cy);
+    var armed = tr.cool > 0;
+    ctx.save();
+    ctx.globalAlpha = 0.95;
+    var base = tr.seen ? T.plate : T.plate;
+    ctx.drawImage(IMG.traps, (base % 8) * SRC, 0, SRC, SRC,
+      x - HW * 0.9, y - HH * 0.9, HW * 1.8, HH * 1.8);
+    if (armed) {
+      var a = clamp((tr.cool - 0.9) / 1.1, 0, 1);
+      ctx.globalAlpha = 0.4 + Math.min(1, tr.cool) * 0.5;
+      ctx.drawImage(IMG.traps, T.spikes * SRC, 0, SRC, SRC,
+        x - HW * 0.9, y - HH * 1.55, HW * 1.8, HH * 1.95);
+      // warning shimmer
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.35 + Math.sin(performance.now() * 0.02) * 0.15;
+      var g = ctx.createRadialGradient(x, y - 6, 0, x, y - 6, HW * 0.9);
+      g.addColorStop(0, 'rgba(255,90,60,' + (0.5 * a) + ')');
+      g.addColorStop(1, 'rgba(255,40,20,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(x, y - 6, HW * 0.9, HH * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawExitGate(gx, gy) {
+    var x = isoX(gx, gy), y = isoY(gx, gy);
+    var open = S.hasKey;
+    var w = HW * 2 * 0.95;
+    ctx.save();
+    ctx.globalAlpha = open ? 0.98 : 0.9;
+    ctx.drawImage(IMG.tiles, 2 * SRC, 2 * SRC, SRC, SRC, x - w / 2, y - w * 0.86, w, w);
+    ctx.restore();
+
+    var t = performance.now() * 0.001;
+    var pulse = open ? 0.40 + Math.sin(t * 2.4) * 0.12 : 0.16;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var g = ctx.createRadialGradient(x, y + HH * 0.15, 0, x, y + HH * 0.15, HW * 1.5);
+    g.addColorStop(0, 'rgba(255,198,110,' + pulse + ')');
+    g.addColorStop(1, 'rgba(255,150,50,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(x, y + HH * 0.15, HW * 1.5, HH * 1.0, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------- actors
+  function drawPlayerSprite(p, isSelf) {
+    var x = isoX(p.fx, p.fy), y = isoY(p.fx, p.fy);
+    var sz = SRC * PLAYER_SCALE;
+    var px = x - sz / 2, py = y - sz * 0.70;
+    if (p.bump > 0) {
+      var bv = DIRV[p.dir];
+      px -= bv.x * p.bump * 0.7;
+      py -= bv.y * p.bump * 0.7;
+    }
+    drawShadow(x, y + HH * 0.02, SRC * 0.14, HH * 0.26, 0.42);
+
+    ctx.save();
+    if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) ctx.globalAlpha = 0.45;
+    var col = clamp(p.frame, 0, 5);
+    var row = DIR_IDX[p.dir] || 0;
+    if (isSelf) {
+      ctx.filter = 'none';
+      ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
+    } else {
+      // remotes get a coloured halo ring so friends are instantly readable
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var g = ctx.createRadialGradient(x, y - sz * 0.4, 0, x, y - sz * 0.4, sz * 0.62);
+      g.addColorStop(0, hexA(p.color, 0.34));
+      g.addColorStop(1, hexA(p.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y - sz * 0.4, sz * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
+      // tint pass
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = p.color;
+      ctx.fillRect(px, py, sz, sz);
+    }
+    ctx.restore();
+
+    // headlamp rim light
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var rim = ctx.createRadialGradient(x, y - sz * 0.52, sz * 0.02, x, y - sz * 0.52, sz * 0.5);
+    rim.addColorStop(0, 'rgba(255,210,146,0.20)');
+    rim.addColorStop(1, 'rgba(255,170,80,0)');
+    ctx.fillStyle = rim;
+    ctx.beginPath();
+    ctx.arc(x, y - sz * 0.52, sz * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // floating name plate for allies
+    if (!isSelf) {
+      ctx.save();
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var ty = py - 8;
+      ctx.fillStyle = 'rgba(4,6,10,0.62)';
+      var tw = ctx.measureText(p.name).width + 14;
+      roundRect(ctx, x - tw / 2, ty - 8, tw, 16, 8);
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.name, x, ty);
+      // tiny hp pips
+      var pipW = 5, gap = 3, total = 3 * pipW + 2 * gap;
+      for (var i = 0; i < 3; i++) {
+        ctx.fillStyle = i < (p.hp || 0) ? '#ff6b5a' : 'rgba(255,255,255,0.16)';
+        roundRect(ctx, x - total / 2 + i * (pipW + gap), ty + 10, pipW, 3, 1.5);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function hexA(hex, a) {
+    var h = (hex || '#f2c14e').replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  function monsterRow(m) {
+    if (m.state === 'dead') return 3;
+    if (m.state === 'windup' || m.state === 'dash' || m.state === 'strike') return 2;
+    if (m.state === 'hunt' || m.state === 'retreat' || m.state === 'search') return 1;
+    return 0;
+  }
+
+  function drawMonsterSprite(m) {
+    var x = isoX(m.fx, m.fy), y = isoY(m.fx, m.fy);
+    var base = SRC * (m.type === 'charger' ? 0.82 : 0.9);
+    var row = monsterRow(m);
+    var col = Math.floor(m.anim) % 4;
+    var scl = base * (m.state === 'windup' ? 1 + Math.sin(performance.now() * 0.02) * 0.07 : 1);
+    var px = x - scl / 2;
+    var py = y - scl * 0.70;
+
+    if (m.state !== 'dead') drawShadow(x, y + HH * 0.04, scl * 0.18, HH * 0.26, 0.4);
+
+    ctx.save();
+    if (m.state === 'dead') ctx.globalAlpha = clamp(1 - m.deadT / 700, 0, 1);
+    if (m.dir === 'left') {
+      ctx.translate(x + scl / 2, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(IMG.monsters, col * SRC, row * SRC, SRC, SRC, -scl / 2, py, scl, scl);
+    } else {
+      ctx.drawImage(IMG.monsters, col * SRC, row * SRC, SRC, SRC, px, py, scl, scl);
+    }
+    if (m.hitFlash > 0) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = clamp(m.hitFlash * 0.7, 0, 0.75);
+      ctx.fillStyle = '#fff3d0';
+      ctx.fillRect(px, py, scl, scl);
+    }
+    ctx.restore();
+
+    // hp bar once damaged
+    if (m.hp < m.maxHp && m.state !== 'dead') {
+      var bw = 34, bh = 4;
+      var bx = x - bw / 2, by = py - 6;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = '#e0563f';
+      ctx.fillRect(bx, by, bw * clamp(m.hp / m.maxHp, 0, 1), bh);
+    }
+  }
+
+  function drawWatchers() {
+    var t = performance.now() * 0.001;
+    for (var i = 0; i < lurkers.length; i++) {
+      var w = lurkers[i];
+      var x = isoX(w.gx, w.gy), y = isoY(w.gx, w.gy);
+      var sway = Math.sin(t * 0.9 + w.seed) * 7;
+      var sz = 96 * w.scale;
+      ctx.save();
+      ctx.globalAlpha = 0.30;
+      ctx.drawImage(IMG.monsters, (Math.floor(t * 0.5 + w.seed) % 2) * SRC, 0, SRC, SRC,
+        x - sz / 2 + sway, y - sz * 0.72 + Math.sin(t * 1.3 + w.seed) * 5, sz, sz);
+      ctx.restore();
+      var ex = x + sway + sz * 0.03, ey = y - sz * 0.42;
+      var blink = (Math.sin(t * 1.7 + w.seed * 5) > -0.93) ? 1 : 0.12;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      var r = 9 * w.scale;
+      var g = ctx.createRadialGradient(ex, ey, 0, ex, ey, r);
+      g.addColorStop(0, 'rgba(255,120,50,' + (0.5 * blink) + ')');
+      g.addColorStop(0.35, 'rgba(255,60,20,' + (0.26 * blink) + ')');
+      g.addColorStop(1, 'rgba(255,40,10,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(ex, ey, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // ---------------------------------------------------------- projectiles
+  function drawProjectile(p) {
+    var x = isoX(p.gx, p.gy) + p.ox, y = isoY(p.gx, p.gy) + p.oy - p.z;
+    var ang = p.ang || Math.atan2(isoY(p.ty, p.tx) - isoY(p.fx, p.fy), isoX(p.ty, p.tx) - isoX(p.fx, p.fy));
+    ctx.save();
+    ctx.translate(x, y);
+    // tracer line
+    if (p.kind === 'bullet' || p.kind === 'bolt') {
+      ctx.globalCompositeOperation = 'lighter';
+      var tl = p.kind === 'bullet' ? 58 : 62;
+      var grd = ctx.createLinearGradient(-Math.cos(ang) * tl, -Math.sin(ang) * tl, 0, 0);
+      grd.addColorStop(0, 'rgba(255,190,90,0)');
+      grd.addColorStop(0.7, 'rgba(255,214,140,0.55)');
+      grd.addColorStop(1, 'rgba(255,246,214,0.95)');
+      ctx.strokeStyle = grd;
+      ctx.lineWidth = p.kind === 'bullet' ? 2.4 : 3;
+      ctx.beginPath();
+      ctx.moveTo(-Math.cos(ang) * tl, -Math.sin(ang) * tl);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    if (p.kind === 'bolt') {
+      ctx.rotate(ang);
+      ctx.drawImage(IMG.weapons, W.bolt[0] * SRC, W.bolt[1] * SRC, SRC, SRC, -34, -17, 68, 34);
+    } else if (p.kind === 'flare') {
+      ctx.globalCompositeOperation = 'lighter';
+      var g2 = ctx.createRadialGradient(0, 0, 0, 0, 0, 26);
+      g2.addColorStop(0, 'rgba(255,240,200,0.95)');
+      g2.addColorStop(0.4, 'rgba(255,140,50,0.6)');
+      g2.addColorStop(1, 'rgba(255,80,20,0)');
+      ctx.fillStyle = g2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'molotov') {
+      ctx.rotate(ang);
+      ctx.drawImage(IMG.weapons, W.molotov[0] * SRC, W.molotov[1] * SRC, SRC, SRC, -22, -22, 44, 44);
+    }
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (var i = 0; i < particles.length; i++) {
+      var p = particles[i];
+      var a = clamp(p.life / p.maxLife, 0, 1);
+      ctx.save();
+      if (p.glow) ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = a;
+      if (p.spr) {
+        var sz = p.size * (0.6 + (1 - a) * 0.7);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.drawImage(IMG.weapons, p.spr[0] * SRC, p.spr[1] * SRC, SRC, SRC, -sz / 2, -sz / 2, sz, sz);
+      } else if (p.kind === 'slash') {
+        // a thin crescent, never a solid block
+        ctx.strokeStyle = 'rgba(255,246,214,' + (a * 0.85) + ')';
+        ctx.lineWidth = 3 * a + 1;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.5, p.rot - 0.9, p.rot + 0.9);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawFloats() {
+    for (var i = 0; i < floats.length; i++) {
+      var f = floats[i];
+      var a = clamp(f.life, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.font = '700 14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(4,6,10,0.8)';
+      ctx.strokeText(f.text, f.x, f.y);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+      ctx.restore();
+    }
+  }
+
+  // ---------------------------------------------------------- lighting
+  function drawLighting() {
+    var vs = viewSize();
+    var z = view.zoom;
+    var t = performance.now() * 0.001;
+    flicker = 1 + Math.sin(t * 8.7) * 0.022 + Math.sin(t * 15.3) * 0.014 + Math.sin(t * 2.9) * 0.018;
+
+    var lw = lightCanvas.width, lh = lightCanvas.height;
+    var sc = lw / vs.w;
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    // Ambient floor for the darkness: never pure black, so the dungeon still reads.
+    lctx.fillStyle = '#2f3a4d';
+    lctx.fillRect(0, 0, lw, lh);
+
+    var pw = clamp(S.battery / 100, 0, 1);
+    var px = (vs.w / 2) * sc;
+    var py = (vs.h / 2 - 8 * z) * sc;
+    var R = (4.2 + pw * 3.0) * HW * z * flicker * sc;
+    var base = DIR_ANG[player.dir];
+    var cone = 0.50 + (1 - pw) * 0.08;
+
+    lctx.globalCompositeOperation = 'lighter';
+
+    function conePass(spread, radius, alpha, c0, c1, c2) {
+      var g = lctx.createRadialGradient(px, py, radius * 0.03, px, py, radius);
+      g.addColorStop(0, c0);
+      g.addColorStop(0.5, c1);
+      g.addColorStop(1, c2);
+      lctx.beginPath();
+      lctx.moveTo(px, py);
+      lctx.arc(px, py, radius, base - spread, base + spread);
+      lctx.closePath();
+      lctx.fillStyle = g;
+      lctx.fill();
+    }
+    var a = 0.6 + pw * 0.32;
+    conePass(cone * 2.2, R * 1.32, a, 'rgba(255,206,138,' + (0.18 * a) + ')', 'rgba(214,138,64,0.09)', 'rgba(90,44,14,0)');
+    conePass(cone * 1.28, R * 1.02, a, 'rgba(255,236,196,' + (0.58 * a) + ')', 'rgba(248,176,94,' + (0.32 * a) + ')', 'rgba(120,56,16,0)');
+    conePass(cone * 0.6, R * 0.72, a, 'rgba(255,253,242,' + (0.92 * a) + ')', 'rgba(255,222,156,' + (0.56 * a) + ')', 'rgba(160,78,22,0)');
+
+    // headlamp bubble
+    var ambR = HW * (1.9 + pw * 1.25) * z * flicker * sc;
+    var amb = lctx.createRadialGradient(px, py, 0, px, py, ambR);
+    amb.addColorStop(0, 'rgba(255,220,170,' + (0.58 + pw * 0.26) + ')');
+    amb.addColorStop(0.55, 'rgba(214,148,86,0.18)');
+    amb.addColorStop(1, 'rgba(90,50,20,0)');
+    lctx.fillStyle = amb;
+    lctx.beginPath();
+    lctx.arc(px, py, ambR, 0, Math.PI * 2);
+    lctx.fill();
+
+    // exit gate light
+    if (maze) {
+      var gx = (isoX(maze.exit.x, maze.exit.y) - cam.x) * z + vs.w / 2;
+      var gy = (isoY(maze.exit.x, maze.exit.y) - cam.y) * z + vs.h / 2;
+      var gr = HW * (S.hasKey ? 2.6 : 1.4) * z * sc;
+      var gg = lctx.createRadialGradient(gx * sc, gy * sc, 0, gx * sc, gy * sc, gr);
+      gg.addColorStop(0, 'rgba(255,198,110,' + (S.hasKey ? 0.6 : 0.24) + ')');
+      gg.addColorStop(1, 'rgba(255,150,60,0)');
+      lctx.fillStyle = gg;
+      lctx.beginPath();
+      lctx.arc(gx * sc, gy * sc, gr, 0, Math.PI * 2);
+      lctx.fill();
+    }
+
+    // braziers / torches — these make the dark feel inhabited
+    for (var i = 0; i < props.length; i++) {
+      var pr = props[i];
+      if (!pr.burn) continue;
+      var bx = (isoX(pr.cx, pr.cy) - cam.x) * z + vs.w / 2;
+      var by = (isoY(pr.cx, pr.cy) - cam.y) * z + vs.h / 2 - 26 * z;
+      var br = HW * 2.0 * z * sc * (0.92 + Math.sin(t * 5.4 + pr.twinkle) * 0.09);
+      var bg = lctx.createRadialGradient(bx * sc, by * sc, 0, bx * sc, by * sc, br);
+      bg.addColorStop(0, 'rgba(255,182,96,0.46)');
+      bg.addColorStop(0.5, 'rgba(255,132,40,0.17)');
+      bg.addColorStop(1, 'rgba(255,110,20,0)');
+      lctx.fillStyle = bg;
+      lctx.beginPath();
+      lctx.arc(bx * sc, by * sc, br, 0, Math.PI * 2);
+      lctx.fill();
+    }
+
+    // muzzle flashes briefly light the hall
+    for (var f = 0; f < particles.length; f++) {
+      var pf = particles[f];
+      if (!pf.spr) continue;
+      var fa = clamp(pf.life / pf.maxLife, 0, 1);
+      var fr = 90 * z * sc * (0.5 + fa);
+      var fg = lctx.createRadialGradient(pf.x * z * sc, pf.y * z * sc, 0, pf.x * z * sc, pf.y * z * sc, fr);
+      fg.addColorStop(0, 'rgba(255,226,170,' + (0.5 * fa) + ')');
+      fg.addColorStop(1, 'rgba(255,150,50,0)');
+      lctx.fillStyle = fg;
+      lctx.beginPath();
+      lctx.arc(pf.x * sc, pf.y * sc, fr, 0, Math.PI * 2);
+      lctx.fill();
+    }
+
+    // edge falloff, gentle so the room stays legible
+    var fall = lctx.createRadialGradient(px, py, R * 0.85, px, py, R * 2.0);
+    fall.addColorStop(0, 'rgba(0,0,0,0)');
+    fall.addColorStop(1, 'rgba(0,0,0,0.62)');
+    lctx.globalCompositeOperation = 'multiply';
+    lctx.fillStyle = fall;
+    lctx.fillRect(0, 0, lw, lh);
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+  }
+
+  function drawGlows() {
+    var vs = viewSize();
+    var z = view.zoom;
+    var t = performance.now() * 0.001;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+
+    // monster eyes burn through the dark
+    for (var i = 0; i < monsters.length; i++) {
+      var m = monsters[i];
+      if (m.state === 'dead') continue;
+      var mx = (isoX(m.fx, m.fy) - cam.x) * z + vs.w / 2;
+      var my = (isoY(m.fx, m.fy) - cam.y) * z + vs.h / 2 - 32 * z;
+      var hunting = (m.state === 'hunt' || m.state === 'dash' || m.state === 'windup');
+      var pul = 0.62 + 0.38 * Math.sin(t * (hunting ? 8 : 4.2) + i * 1.7);
+      var r = 24 * z * (hunting ? 1.3 : 1);
+      var g = ctx.createRadialGradient(mx, my, 0, mx, my, r);
+      var inten = hunting ? 0.5 : 0.3;
+      g.addColorStop(0, 'rgba(255,' + (hunting ? '200,110' : '92,40') + ',' + (inten * pul) + ')');
+      g.addColorStop(0.4, 'rgba(255,44,16,' + (inten * pul * 0.5) + ')');
+      g.addColorStop(1, 'rgba(255,30,10,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(mx, my, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // lens flare in front of the lamp
+    if (player && S.battery > 0.6) {
+      var fv = DIRV[player.dir];
+      var lx = (isoX(player.fx, player.fy) + fv.x * 26 - cam.x) * z + vs.w / 2;
+      var ly = (isoY(player.fx, player.fy) + fv.y * 13 - 30 - cam.y) * z + vs.h / 2;
+      var fr2 = 18 * z * flicker;
+      var pg = ctx.createRadialGradient(lx, ly, 0, lx, ly, fr2);
+      pg.addColorStop(0, 'rgba(255,250,226,0.72)');
+      pg.addColorStop(0.36, 'rgba(255,208,128,0.26)');
+      pg.addColorStop(1, 'rgba(255,160,60,0)');
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.arc(lx, ly, fr2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // dust motes
+    for (var d = 0; d < dust.length; d++) {
+      var p = dust[d];
+      var dx = (isoX(p.gx, p.gy) - cam.x) * z + vs.w / 2;
+      var dy = (isoY(p.gx, p.gy) - cam.y) * z + vs.h / 2 - p.z * z - Math.sin(t * 0.7 + p.ph) * 12 * z;
+      var dd = Math.hypot(dx - vs.w / 2, dy - vs.h / 2);
+      if (dd > HW * 4.6 * z) continue;
+      var dg = ctx.createRadialGradient(dx, dy, 0, dx, dy, 4.5 * z);
+      dg.addColorStop(0, 'rgba(255,230,186,' + (p.a * 0.5) + ')');
+      dg.addColorStop(1, 'rgba(255,200,140,0)');
+      ctx.fillStyle = dg;
+      ctx.fillRect(dx - 5 * z, dy - 5 * z, 10 * z, 10 * z);
+    }
+
+    if (flash > 0) {
+      ctx.fillStyle = 'rgba(190,30,20,' + (flash * 0.42) + ')';
+      ctx.fillRect(0, 0, vs.w, vs.h);
+    }
+    ctx.restore();
+  }
+
+  function drawVignette() {
+    var vs = viewSize();
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    var g = ctx.createRadialGradient(vs.w / 2, vs.h / 2, Math.min(vs.w, vs.h) * 0.30,
+      vs.w / 2, vs.h / 2, Math.max(vs.w, vs.h) * 0.80);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.6, 'rgba(0,0,0,0.18)');
+    g.addColorStop(1, 'rgba(0,0,0,0.78)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, vs.w, vs.h);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------- backdrop
+  function drawBackdrop() {
+    // Soft atmospheric void behind the dungeon: drifting fog + distant glow
+    var vs = viewSize();
+    var t = performance.now() * 0.0002;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    var bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    bg.addColorStop(0, '#0d1420');
+    bg.addColorStop(0.45, '#0a0f18');
+    bg.addColorStop(1, '#05070c');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i = 0; i < 4; i++) {
+      var ph = t * (1.1 + i * 0.4) + i * 1.9;
+      var cx = (0.5 + Math.sin(ph) * 0.34) * canvas.width;
+      var cy = (0.42 + Math.cos(ph * 1.3) * 0.26) * canvas.height;
+      var rr = Math.max(canvas.width, canvas.height) * (0.30 + i * 0.09);
+      var col = i % 2 ? '70,120,190' : '150,90,60';
+      var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
+      g.addColorStop(0, 'rgba(' + col + ',0.055)');
+      g.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------- mini map
+  function drawMinimap() {
+    if (!miniCtx || !maze || !player) return;
+    var m = maze;
+    var w = miniCanvas.width, h = miniCanvas.height;
+    var dpr = view.dpr;
+    miniCtx.setTransform(1, 0, 0, 1, 0, 0);
+    miniCtx.clearRect(0, 0, w, h);
+    miniCtx.fillStyle = 'rgba(6,9,14,0.72)';
+    miniCtx.fillRect(0, 0, w, h);
+
+    var pad = 4 * dpr;
+    var cs = Math.min((w - pad * 2) / m.cols, (h - pad * 2) / m.rows);
+    var ox = (w - cs * m.cols) / 2, oy = (h - cs * m.rows) / 2;
+
+    for (var y = 0; y < m.rows; y++) {
+      for (var x = 0; x < m.cols; x++) {
+        var walk = m.grid[m.idx(x, y)] === 0;
+        if (!walk) continue;
+        var seen = explored && explored[m.idx(x, y)];
+        if (!seen) continue;
+        miniCtx.fillStyle = 'rgba(150,178,214,0.42)';
+        miniCtx.fillRect(ox + x * cs, oy + y * cs, cs * 0.94, cs * 0.94);
+      }
+    }
+    // exit
+    miniCtx.fillStyle = S.hasKey ? '#7ee08f' : '#d8a33a';
+    miniCtx.fillRect(ox + m.exit.x * cs - 1, oy + m.exit.y * cs - 1, cs + 2, cs + 2);
+
+    // allies
+    var peers = NET.peerList();
+    for (var i = 0; i < peers.length; i++) {
+      var pr = remotes[peers[i].id];
+      if (!pr) continue;
+      miniCtx.fillStyle = pr.color;
+      miniCtx.beginPath();
+      miniCtx.arc(ox + pr.cx * cs + cs / 2, oy + pr.cy * cs + cs / 2, cs * 0.62, 0, Math.PI * 2);
+      miniCtx.fill();
+    }
+    // self
+    miniCtx.fillStyle = '#ffe9b0';
+    miniCtx.beginPath();
+    miniCtx.arc(ox + player.cx * cs + cs / 2, oy + player.cy * cs + cs / 2, cs * 0.75, 0, Math.PI * 2);
+    miniCtx.fill();
+  }
+
+  // ---------------------------------------------------------- main render
+  function markExplored(cx, cy, radius) {
+    if (!explored || !maze) return;
+    var r = radius || 3;
+    for (var y = cy - r; y <= cy + r; y++) {
+      for (var x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || y < 0 || x >= maze.cols || y >= maze.rows) continue;
+        if (gridDist(x, y, cx, cy) > r) continue;
+        // only reveal what the lamp could plausibly reach
+        if (gridDist(x, y, cx, cy) > 1 && !hasLine({ x: cx, y: cy }, { x: x, y: y }, maze)) continue;
+        explored[maze.idx(x, y)] = 1;
+      }
+    }
+  }
+
+  function render() {
+    if (!maze || !player) return;
+
+    drawBackdrop();
+
+    setWorldTransform();
+    var R = visibleRange();
+
+    // ---- floor
+    for (var gy = R.y0; gy <= R.y1; gy++) {
+      for (var gx = R.x0; gx <= R.x1; gx++) {
+        if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) continue;
+        if (maze.grid[maze.idx(gx, gy)] === 0) drawFloorTile(gx, gy);
+      }
+    }
+
+    // ---- ground decals + traps
+    for (var ti = 0; ti < traps.length; ti++) {
+      var tr = traps[ti];
+      if (tr.cx < R.x0 || tr.cx > R.x1 || tr.cy < R.y0 || tr.cy > R.y1) continue;
+      drawTrap(tr);
+    }
+    for (var pi = 0; pi < props.length; pi++) {
+      var pr = props[pi];
+      if (!pr.flat) continue;
+      if (pr.cx < R.x0 || pr.cx > R.x1 || pr.cy < R.y0 || pr.cy > R.y1) continue;
+      drawProp(pr);
+    }
+
+    // ---- exit gate
+    drawExitGate(maze.exit.x, maze.exit.y);
+
+    // ---- painter's algorithm over everything with height
+    var drawables = [];
+
+    for (var wy = R.y0; wy <= R.y1; wy++) {
+      for (var wx = R.x0; wx <= R.x1; wx++) {
+        if (wx < 0 || wy < 0 || wx >= maze.cols || wy >= maze.rows) continue;
+        if (maze.grid[maze.idx(wx, wy)] !== 1) continue;
+        drawables.push({ d: wx + wy, k: 0, wx: wx, wy: wy });
+      }
+    }
+    for (var pp = 0; pp < props.length; pp++) {
+      var prop = props[pp];
+      if (prop.flat) continue;
+      if (prop.cx < R.x0 || prop.cx > R.x1 || prop.cy < R.y0 || prop.cy > R.y1) continue;
+      drawables.push({ d: prop.cx + prop.cy + 0.02, k: 1, o: prop });
+    }
+    for (var cc = 0; cc < chests.length; cc++) {
+      var ch = chests[cc];
+      if (ch.cx < R.x0 - 1 || ch.cx > R.x1 + 1 || ch.cy < R.y0 - 1 || ch.cy > R.y1 + 1) continue;
+      drawables.push({ d: ch.cx + ch.cy + 0.03, k: 2, o: ch });
+    }
+    for (var pk = 0; pk < pickups.length; pk++) {
+      var pu = pickups[pk];
+      if (pu.cx < R.x0 - 1 || pu.cx > R.x1 + 1 || pu.cy < R.y0 - 1 || pu.cy > R.y1 + 1) continue;
+      drawables.push({ d: pu.cx + pu.cy + 0.04, k: 3, o: pu });
+    }
+    for (var mo = 0; mo < monsters.length; mo++) {
+      var mn = monsters[mo];
+      drawables.push({ d: mn.fx + mn.fy + 0.05, k: 4, o: mn });
+    }
+    for (var rid in remotes) {
+      if (!Object.prototype.hasOwnProperty.call(remotes, rid)) continue;
+      var rp = remotes[rid];
+      drawables.push({ d: rp.fx + rp.fy + 0.055, k: 6, o: rp });
+    }
+    drawables.push({ d: player.fx + player.fy + 0.06, k: 5 });
+
+    drawables.sort(function (a, b) { return a.d - b.d || a.k - b.k; });
+
+    for (var di = 0; di < drawables.length; di++) {
+      var it = drawables[di];
+      if (it.k === 0) drawWallBlock(it.wx, it.wy);
+      else if (it.k === 1) drawProp(it.o);
+      else if (it.k === 2) drawChest(it.o);
+      else if (it.k === 3) drawPickup(it.o);
+      else if (it.k === 4) drawMonsterSprite(it.o);
+      else if (it.k === 6) drawPlayerSprite(it.o, false);
+      else { player.invuln = invuln; drawPlayerSprite(player, true); }
+    }
+
+    // projectiles + particles live in world space too
+    for (var pj = 0; pj < projectiles.length; pj++) drawProjectile(projectiles[pj]);
+    drawParticles();
+    drawWatchers();
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (!DEBUG_LIGHT) {
+      drawLighting();
+      drawGlows();
+      drawVignette();
+    }
+
+    // floats are screen-space so text never gets squashed by zoom
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    var vs = viewSize();
+    ctx.save();
+    ctx.translate(vs.w / 2 - cam.x * view.zoom, vs.h / 2 - cam.y * view.zoom);
+    ctx.scale(view.zoom, view.zoom);
+    drawFloats();
+    ctx.restore();
+
+    drawMinimap();
+  }
+
   // ---------------------------------------------------------- player input
-  var held = null;
-  var repeatT = 0;
+  var KEYMAP = {
+    w: 'up', W: 'up', ArrowUp: 'up', 'ц': 'up', 'Ц': 'up',
+    s: 'down', S: 'down', ArrowDown: 'down', 'ы': 'down', 'Ы': 'down',
+    a: 'left', A: 'left', ArrowLeft: 'left', 'ф': 'left', 'Ф': 'left',
+    d: 'right', D: 'right', ArrowRight: 'right', 'в': 'right', 'В': 'right'
+  };
 
   function onKeyDown(e) {
+    if (e.repeat) {
+      // let held movement repeat through the game loop only
+      if (KEYMAP[e.key] || e.code === 'KeyQ' || e.code === 'Space') e.preventDefault();
+      return;
+    }
     var d = KEYMAP[e.key];
     if (d) {
       e.preventDefault();
@@ -544,11 +1766,22 @@
       if (S.mode === 'playing') interact();
       return;
     }
+    if (e.key === 'q' || e.key === 'Q') {
+      e.preventDefault();
+      if (S.mode === 'playing') cycleWeapon();
+      return;
+    }
+    if (e.key >= '1' && e.key <= '5') {
+      if (S.mode === 'playing') selectWeapon(parseInt(e.key, 10) - 1);
+      return;
+    }
     if (e.key === ' ') {
       e.preventDefault();
-      if (S.mode === 'menu') startGame();
+      if (S.mode === 'menu') { /* lobby handles start */ }
       else if (S.mode === 'clear') nextLevel();
       else if (S.mode === 'over') startGame();
+      else if (S.mode === 'playing') fireHeld = true, doAttack();
+      return;
     }
   }
 
@@ -558,24 +1791,18 @@
       keys[d] = false;
       if (held === d) {
         held = null;
-        var rest = ['up', 'down', 'left', 'right'].filter(function (k) { return keys[k]; });
+        var rest = DIRS.filter(function (k) { return keys[k]; });
         if (rest.length) held = rest[0];
       }
     }
+    if (e.key === ' ') fireHeld = false;
   }
-
-  var KEYMAP = {
-    w: 'up', W: 'up', ArrowUp: 'up', 'ц': 'up', 'Ц': 'up',
-    s: 'down', S: 'down', ArrowDown: 'down', 'ы': 'down', 'Ы': 'down',
-    a: 'left', A: 'left', ArrowLeft: 'left', 'ф': 'left', 'Ф': 'left',
-    d: 'right', D: 'right', ArrowRight: 'right', 'в': 'right', 'В': 'right'
-  };
 
   function tryStep(dir) {
     if (!player || S.mode !== 'playing' || player.moving) return;
-    if (!keys[dir] && dir !== held) { /* allow buffered taps anyway */ }
     var v = DIRV[dir];
     var nx = player.cx + v.x, ny = player.cy + v.y;
+    if (player.dir !== dir) netDirty = true;
     player.dir = dir;
     if (!walkable(maze, nx, ny)) {
       player.bump = 6;
@@ -599,7 +1826,7 @@
       player.fx = lerp(player.ax, player.cx, ease(p));
       player.fy = lerp(player.ay, player.cy, ease(p));
       player.anim += dt;
-      player.frame = 1 + (Math.floor(player.anim / 105) % 3);
+      player.frame = 1 + (Math.floor(player.anim / 100) % 3);
       if (p >= 1) {
         player.moving = false;
         player.fx = player.cx; player.fy = player.cy;
@@ -609,65 +1836,71 @@
     } else {
       player.anim = 0;
       player.frame = 0;
-      // gentle auto-repeat while a direction is held
       if (held && keys[held] && S.mode === 'playing') {
         repeatT += dt;
-        if (repeatT > 24) { repeatT = 0; tryStep(held); }
+        if (repeatT > 22) { repeatT = 0; tryStep(held); }
       }
     }
-
     if (!player.moving) {
-      var order = ['up', 'down', 'left', 'right'];
-      for (var i = 0; i < order.length; i++) {
-        if (keys[order[i]] && order[i] !== held) { held = order[i]; break; }
+      for (var i = 0; i < DIRS.length; i++) {
+        if (keys[DIRS[i]] && DIRS[i] !== held) { held = DIRS[i]; break; }
       }
     }
+    // weapon auto-fire while holding
+    if (fireHeld && S.mode === 'playing' && !player.moving) doAttack();
   }
 
   function onArrive() {
-    // pickups
+    var picked = false;
     for (var i = pickups.length - 1; i >= 0; i--) {
       var it = pickups[i];
       if (it.cx === player.cx && it.cy === player.cy) {
-        it.pop = 1;
         collect(it);
         pickups.splice(i, 1);
+        picked = true;
+        netEvent({ t: 'pick', x: it.cx, y: it.cy });
       }
     }
-    // traps
     for (var t = 0; t < traps.length; t++) {
       var tr = traps[t];
-      if (tr.cx === player.cx && tr.cy === player.cy) {
-        if (tr.cool <= 0) {
-          tr.cool = 2.6;
-          tr.warn = 0.75;
-          damage('Tikan tələsi!');
-          sfx('spike');
-        } else {
-          flashPrompt('Tələ yenicə işə düşdü', 900);
-        }
+      if (tr.cx === player.cx && tr.cy === player.cy && tr.cool <= 0) {
+        tr.cool = 2.6;
+        tr.seen = true;
+        damage(1, 'Tikan tələsi!');
+        sfx('spike');
+        netEvent({ t: 'trap', x: tr.cx, y: tr.cy });
       }
     }
-    // exit gate
     if (maze.exit.x === player.cx && maze.exit.y === player.cy) {
       if (S.hasKey) levelClear();
       else { flashPrompt('Qapı bağlıdır — açarı tap', 1700); sfx('locked'); }
     }
+    markExplored(player.cx, player.cy, 4);
     updatePrompt();
+    netDirty = true;
   }
 
   function collect(it) {
     if (it.type === 'battery') {
-      S.battery = Math.min(100, S.battery + 42);
-      flashPrompt('Batareya +42%', 1200);
+      S.battery = Math.min(100, S.battery + 40);
+      flashPrompt('Batareya +40%', 1200);
       sfx('pickup');
+      floatText('+40%', isoX(it.cx, it.cy), isoY(it.cx, it.cy) - 24, '#9fe6b8');
     } else if (it.type === 'coin') {
       S.coins += 5;
       sfx('coin');
+      floatText('+5', isoX(it.cx, it.cy), isoY(it.cx, it.cy) - 20, '#ffd98a');
     } else if (it.type === 'potion') {
       if (S.hp < S.maxHp) { S.hp++; flashPrompt('Can bərpa olundu', 1200); }
       else { S.coins += 10; flashPrompt('Can doludur — qızıl +10', 1200); }
       sfx('heal');
+    } else if (it.type === 'ammo') {
+      var k = it.ammo;
+      var add = k === 'bolt' ? 6 : (k === 'bullet' ? 9 : (k === 'shell' ? 5 : (k === 'flare' ? 2 : 1)));
+      INV.ammo[k] = Math.min(AMMO_MAX[k], (INV.ammo[k] || 0) + add);
+      flashPrompt(AMMO_NAME[k] + ' +' + add, 1100);
+      sfx('pickup');
+      floatText('+' + add, isoX(it.cx, it.cy), isoY(it.cx, it.cy) - 22, '#ffc98a');
     }
     updateHud();
   }
@@ -688,51 +1921,348 @@
       c = chestAt(player.cx + v.x, player.cy + v.y);
     }
     if (!c) return;
+    openChest(c, true);
+  }
+
+  function openChest(c, byMe) {
+    if (c.open) return;
     c.open = true;
     c.openT = 0;
     sfx('open');
+    var wx = isoX(c.cx, c.cy), wy = isoY(c.cx, c.cy) - 20;
+
     if (c.kind === 'key') {
       S.hasKey = true;
       flashPrompt('AÇAR TAPILDI — çıxış qapısı açıldı!', 2600);
       sfx('key');
       cameraShake(5);
-      for (var i = 0; i < 26; i++) spawnSpark(c.cx, c.cy, 'gold');
+      spawnBurst('gold', c.cx, c.cy, 22);
+      for (var i = 0; i < 18; i++) {
+        spawnParticle('gold', wx, wy, {
+          vx: (rf() - 0.5) * 160, vy: -rf() * 170 - 40,
+          life: 0.7 + rf() * 0.7, size: 16, spr: W.burst, grav: 240, spin: (rf() - 0.5) * 4
+        });
+      }
+      if (byMe) netEvent({ t: 'key', x: c.cx, y: c.cy });
+      addFeed('Qızıl açar tapıldı', 'key');
+    } else if (c.kind === 'weapon' && c.weapon) {
+      giveWeapon(c.weapon);
+      spawnBurst('gold', c.cx, c.cy, 12);
+      addFeed(c.weapon ? WEAPONS[c.weapon].name + ' tapıldı' : 'Silah tapıldı', 'weapon');
+      if (byMe) netEvent({ t: 'chest', x: c.cx, y: c.cy, w: c.weapon });
     } else {
-      var roll = Math.random();
-      if (roll < 0.42) { S.battery = Math.min(100, S.battery + 34); flashPrompt('Sandıq: batareya +34%', 1500); sfx('pickup'); }
-      else if (roll < 0.76) { S.coins += 15; flashPrompt('Sandıq: qızıl +15', 1500); sfx('coin'); }
+      var roll = rf();
+      if (roll < 0.34) { S.battery = Math.min(100, S.battery + 32); flashPrompt('Sandıq: batareya +32%', 1500); sfx('pickup'); }
+      else if (roll < 0.62) {
+        var kinds = Object.keys(AMMO_MAX);
+        var kk = pick(kinds);
+        INV.ammo[kk] = Math.min(AMMO_MAX[kk], (INV.ammo[kk] || 0) + (kk === 'bullet' ? 12 : kk === 'bolt' ? 8 : 4));
+        flashPrompt('Sandıq: ' + AMMO_NAME[kk], 1500); sfx('coin');
+      }
+      else if (roll < 0.85) { S.coins += 15; flashPrompt('Sandıq: qızıl +15', 1500); sfx('coin'); }
       else if (S.hp < S.maxHp) { S.hp++; flashPrompt('Sandıq: can +1', 1500); sfx('heal'); }
       else { S.coins += 25; flashPrompt('Sandıq: qızıl +25', 1500); sfx('coin'); }
-      for (var j = 0; j < 14; j++) spawnSpark(c.cx, c.cy, 'gold');
+      spawnBurst('gold', c.cx, c.cy, 10);
+      if (byMe) netEvent({ t: 'chest', x: c.cx, y: c.cy });
     }
     updateHud();
     updatePrompt();
   }
 
   function updatePrompt() {
-    if (!player) return;
+    if (!player || !elPrompt) return;
     var near = chestAt(player.cx, player.cy);
     if (!near) {
       var v = DIRV[player.dir];
       near = chestAt(player.cx + v.x, player.cy + v.y);
     }
     if (near) {
-      elPrompt.textContent = near.kind === 'key' ? 'E — açar sandığını aç' : 'E — sandığı aç';
+      var label = near.kind === 'key' ? 'E — açar sandığını aç'
+        : (near.kind === 'weapon' ? 'E — silah sandığını aç' : 'E — sandığı aç');
+      elPrompt.textContent = label;
       elPrompt.classList.add('show');
     } else if (!elPrompt.dataset.temp) {
       elPrompt.classList.remove('show');
     }
   }
 
-  // ---------------------------------------------------------- monsters AI
+  // ---------------------------------------------------------- weapons
+  function curWeaponKey() {
+    var key = INV.weapons[INV.idx];
+    return key && WEAPONS[key] ? key : STARTER;
+  }
+  function curWeapon() { return WEAPONS[curWeaponKey()]; }
+  function hasAmmo(kind) { return kind === null || (INV.ammo[kind] || 0) > 0; }
+
+  function giveWeapon(key) {
+    if (!WEAPONS[key]) return;
+    for (var i = 0; i < INV.weapons.length; i++) {
+      if (INV.weapons[i] === key) {
+        // duplicate — convert to ammo instead of wasting the pickup
+        var w = WEAPONS[key];
+        if (w.ammo) {
+          var add = w.ammo === 'bolt' ? 8 : w.ammo === 'bullet' ? 12 : 4;
+          INV.ammo[w.ammo] = Math.min(AMMO_MAX[w.ammo], (INV.ammo[w.ammo] || 0) + add);
+          flashPrompt(w.name + ' artıq var — ' + AMMO_NAME[w.ammo] + ' +' + add, 1500);
+        } else {
+          S.coins += 20;
+          flashPrompt(w.name + ' artıq var — qızıl +20', 1500);
+        }
+        updateHud();
+        return;
+      }
+    }
+    INV.weapons.push(key);
+    INV.idx = INV.weapons.length - 1;
+    var w2 = WEAPONS[key];
+    if (w2.ammo && (INV.ammo[w2.ammo] || 0) <= 0) {
+      INV.ammo[w2.ammo] = w2.ammo === 'bullet' ? 12 : w2.ammo === 'bolt' ? 8 : 4;
+    }
+    flashPrompt(w2.name + ' götürüldü', 1700);
+    sfx('key');
+    updateHud();
+    netPresence();
+  }
+
+  function cycleWeapon() {
+    if (INV.weapons.length < 2) return;
+    INV.idx = (INV.idx + 1) % INV.weapons.length;
+    sfx('bump');
+    updateHud();
+    netPresence();
+  }
+
+  function selectWeapon(i) {
+    if (i < 0 || i >= INV.weapons.length) return;
+    if (INV.idx === i) return;
+    INV.idx = i;
+    sfx('bump');
+    updateHud();
+    netPresence();
+  }
+
+  function doAttack() {
+    if (!player || S.mode !== 'playing' || shootCd > 0 || player.moving) return;
+    var w = curWeapon();
+    var key = curWeaponKey();
+
+    if (w.ammo && !hasAmmo(w.ammo)) {
+      if (shootCd <= 0) {
+        sfx('locked');
+        flashPrompt(AMMO_NAME[w.ammo] + ' yoxdur', 900);
+        shootCd = 380;
+      }
+      return;
+    }
+
+    shootCd = w.cd;
+    player.attackAnim = 1;
+
+    if (w.kind === 'melee') {
+      sfx('swing');
+      var v = DIRV[player.dir];
+      var tx = player.cx + v.x, ty = player.cy + v.y;
+      // a small arc: the target cell plus the two cells flanking it
+      var targets = [{ x: tx, y: ty }];
+      if (v.x !== 0) { targets.push({ x: tx, y: ty - 1 }, { x: tx, y: ty + 1 }); }
+      else { targets.push({ x: tx - 1, y: ty }, { x: tx + 1, y: ty }); }
+      var hitAny = false;
+      for (var i = 0; i < monsters.length; i++) {
+        var m = monsters[i];
+        if (m.state === 'dead') continue;
+        for (var t = 0; t < targets.length; t++) {
+          if (m.cx === targets[t].x && m.cy === targets[t].y) {
+            hurtMonster(m, w.dmg, player.cx, player.cy);
+            hitAny = true;
+            break;
+          }
+        }
+      }
+      // melee also shatters crates / barrels in the arc
+      for (var p2 = 0; p2 < props.length; p2++) {
+        var pr = props[p2];
+        if (pr.spr === P.crate) {
+          for (var t2 = 0; t2 < targets.length; t2++) {
+            if (pr.cx === targets[t2].x && pr.cy === targets[t2].y) {
+              pr.spr = P.crateBroken; pr.flat = true; hitAny = true;
+              spawnBurst('gold', pr.cx, pr.cy, 5);
+              if (rf() < 0.5) { S.coins += 3; sfx('coin'); }
+            }
+          }
+        }
+      }
+      var wxs = isoX(tx, ty), wys = isoY(tx, ty) - 16;
+      spawnParticle('slash', wxs, wys, {
+        life: 0.26, size: 78, glow: false,
+        vx: v.x * 40, vy: v.y * 20
+      });
+      if (hitAny) { cameraShake(3.4); sfx('hit'); }
+      netEvent({ t: 'melee', d: player.dir, k: key, hit: hitAny });
+    } else {
+      // ---- ranged
+      var dv = DIRV[player.dir];
+      var pellets = w.pellets || 1;
+      for (var pi = 0; pi < pellets; pi++) {
+        var spread = pellets > 1 ? (pi / (pellets - 1) - 0.5) * w.spread * 2 : 0;
+        fireProjectile(w, dv, spread);
+      }
+      INV.ammo[w.ammo] = Math.max(0, (INV.ammo[w.ammo] || 0) - 1);
+      sfx(w.ammo === 'flare' ? 'flare' : (w.ammo === 'shell' ? 'shotgun' : 'shot'));
+      cameraShake(w.ammo === 'shell' ? 4.5 : 2.4);
+      flash = Math.max(flash, 0.14);
+      // muzzle flash particles
+      var mx = isoX(player.cx, player.cy) + dv.x * 34;
+      var my = isoY(player.cx, player.cy) + dv.y * 17 - 30;
+      spawnParticle('flash', mx, my, {
+        spr: W[w.flash] || W.flashMed, life: 0.13, size: 74,
+        rot: DIR_ANG[player.dir] + (dv.x ? 0 : Math.PI / 2)
+      });
+      spawnParticle('flash', mx, my, {
+        spr: W.smokePuff, life: 0.5, size: 54, glow: false,
+        vx: dv.x * 26, vy: dv.y * 13 - 12
+      });
+      netEvent({ t: 'shot', d: player.dir, k: key, p: pellets });
+    }
+    updateHud();
+  }
+
+  function fireProjectile(w, dv, spread) {
+    var ang = DIR_ANG[player.dir] + spread * 0.9;
+    var speed = w.speed;
+    var vx = Math.cos(ang) * speed;
+    var vy = Math.sin(ang) * speed * (HH / HW); // keep iso foreshortening
+    projectiles.push({
+      kind: w.proj === 'flareShot' ? 'flare' : (w.ammo === 'bolt' ? 'bolt' : (w.ammo === 'molotov' ? 'molotov' : 'bullet')),
+      fx: player.cx, fy: player.cy, tx: player.cx, ty: player.cy,
+      gx: player.fx, gy: player.fy,
+      wx: isoX(player.fx, player.fy), wy: isoY(player.fx, player.fy) - 22,
+      vx: vx, vy: vy, ang: ang,
+      ox: 0, oy: 0, z: 22,
+      dmg: w.dmg, splash: w.splash || 0,
+      life: w.ammo === 'bolt' ? 1.5 : (w.proj === 'flareShot' ? 1.9 : 0.9),
+      owner: 'me'
+    });
+  }
+
+  function updateProjectiles(dt) {
+    var dts = dt / 1000;
+    for (var i = projectiles.length - 1; i >= 0; i--) {
+      var p = projectiles[i];
+      p.life -= dts;
+      if (p.life <= 0) {
+        if (p.kind === 'flare') explode(p, p.splash);
+        projectiles.splice(i, 1);
+        continue;
+      }
+      // step through world coords in short hops so nothing tunnels a wall
+      var travel = Math.hypot(p.vx, p.vy) * dts;
+      var steps = Math.max(1, Math.ceil(travel / 20));
+      var hitWall = false, hitMonster = null;
+      for (var st = 0; st < steps && !hitWall && !hitMonster; st++) {
+        p.wx += (p.vx * dts) / steps;
+        p.wy += (p.vy * dts) / steps;
+        var sc = cellFromWorld(p.wx, p.wy);
+        if (!walkable(maze, sc.x, sc.y)) { hitWall = true; p.gx = sc.x; p.gy = sc.y; break; }
+        p.gx = sc.x; p.gy = sc.y;
+        for (var q = 0; q < monsters.length; q++) {
+          var qm = monsters[q];
+          if (qm.state === 'dead') continue;
+          if (qm.cx === sc.x && qm.cy === sc.y) { hitMonster = qm; break; }
+        }
+      }
+      // vertical arc for thrown things
+      if (p.kind === 'molotov') { p.z = Math.max(0, p.z - 40 * dts); p.vy += 12 * dts; }
+
+      var dgz = { x: p.gx, y: p.gy };
+
+      // wall collision
+      if (hitWall) {
+        spawnParticle('flash', p.wx, p.wy, {
+          spr: W.sparkHit || W.flashSmall, life: 0.22, size: 42, rot: rf() * 6.28
+        });
+        for (var s = 0; s < 4; s++) {
+          spawnParticle('spark', p.wx, p.wy, {
+            vx: (rf() - 0.5) * 150, vy: -rf() * 90, life: 0.3 + rf() * 0.3, size: 3,
+            color: '#ffd9a0', grav: 260
+          });
+        }
+        if (p.kind === 'flare') explode(p, p.splash);
+        projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (hitMonster) {
+        hurtMonster(hitMonster, p.dmg, p.gx, p.gy);
+        if (p.kind === 'flare') explode(p, p.splash);
+        else spawnParticle('flash', p.wx, p.wy, { spr: W.splatter, life: 0.3, size: 48, rot: rf() * 6.28 });
+        projectiles.splice(i, 1);
+        continue;
+      }
+    }
+  }
+
+  function explode(p, radius) {
+    spawnParticle('flash', p.wx, p.wy, { spr: W.explosionMd, life: 0.42, size: 120, rot: rf() * 6.28 });
+    spawnParticle('flash', p.wx, p.wy, { spr: W.explosionSmoke, life: 0.8, size: 96, glow: false });
+    cameraShake(7);
+    sfx('boom');
+    var r = radius || 1.7;
+    for (var m = 0; m < monsters.length; m++) {
+      var mo = monsters[m];
+      if (mo.state === 'dead') continue;
+      if (gridDist(mo.cx, mo.cy, p.gx, p.gy) <= r) {
+        hurtMonster(mo, Math.max(2, Math.round(p.dmg * 0.8)), p.gx, p.gy);
+      }
+    }
+    for (var i = 0; i < 14; i++) {
+      spawnParticle('spark', p.wx, p.wy, {
+        vx: (rf() - 0.5) * 260, vy: -rf() * 180, life: 0.45 + rf() * 0.5,
+        size: 4, color: '#ffb24a', grav: 320
+      });
+    }
+  }
+
+  function hurtMonster(m, dmg, fromX, fromY) {
+    if (m.state === 'dead') return;
+    m.hp -= dmg;
+    m.hitFlash = 1;
+    var wx = isoX(m.cx, m.cy), wy = isoY(m.cx, m.cy) - 26;
+    floatText('-' + dmg, wx, wy, '#ffd0a0');
+    spawnBurst('blood', m.cx, m.cy, 7);
+    // being hit provokes the beast
+    m.memory = Math.max(m.memory, 2400);
+    m.lastSeen = { x: player.cx, y: player.cy };
+    if (m.state === 'idle' || m.state === 'search') {
+      m.state = 'hunt';
+      m.repathT = 0;
+      m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
+    }
+    if (m.hp <= 0) {
+      m.state = 'dead';
+      m.deadT = 0;
+      m.moving = false;
+      S.kills++;
+      S.coins += 8;
+      S.score += 25;
+      sfx('kill');
+      spawnBurst('blood', m.cx, m.cy, 18);
+      spawnParticle('flash', isoX(m.cx, m.cy), isoY(m.cx, m.cy) - 18,
+        { spr: W.splatter, life: 0.6, size: 84, rot: rf() * 6.28 });
+      floatText('+' + 25, wx, wy - 14, '#a8e07a');
+      netEvent({ t: 'kill', u: m.uid, x: m.cx, y: m.cy });
+      updateHud();
+    }
+  }
+
+  // ---------------------------------------------------------- monster AI
   function seedPatrol(m) {
     var cells = maze.cells;
     var out = [];
     for (var i = 0; i < 7; i++) {
-      for (var t = 0; t < 60; t++) {
+      for (var t = 0; t < 70; t++) {
         var c = cells[rnd(cells.length)];
         if (!c) continue;
-        if (gridDist(c.x, c.y, m.anchor.x, m.anchor.y) > 8) continue;
+        if (gridDist(c.x, c.y, m.anchor.x, m.anchor.y) > 9) continue;
         if (gridDist(c.x, c.y, m.anchor.x, m.anchor.y) < 2) continue;
         out.push({ x: c.x, y: c.y });
         break;
@@ -743,30 +2273,18 @@
   }
 
   function monsterCanSee(m) {
-    if (S.mode !== 'playing') return false;
+    if (S.mode !== 'playing' || !player) return false;
     var d = gridDist(m.cx, m.cy, player.cx, player.cy);
     if (d > m.site) return false;
-    if (m.type === 'stalker') {
-      // sees what its flashlight-broken vision reaches: needs a clear line
-      return hasLine({ x: m.cx, y: m.cy }, { x: player.cx, y: player.cy }, maze);
-    }
-    if (m.type === 'prowler') {
-      // hears footsteps: no line of sight needed but shorter range at distance
-      return d <= m.site;
-    }
+    if (m.type === 'prowler') return d <= m.site;
     return hasLine({ x: m.cx, y: m.cy }, { x: player.cx, y: player.cy }, maze);
   }
 
-  function cellOccupiedByPlayer(nx, ny) {
-    return player && player.cx === nx && player.cy === ny;
-  }
-
   function monsterStep(m, nx, ny, speedMs) {
-    if (cellOccupiedByPlayer(nx, ny)) {
-      // never stand on the player — lunge and retreat instead
+    if (player && player.cx === nx && player.cy === ny) {
       m.dir = dirBetween(m.cx, m.cy, nx, ny);
       m.state = 'strike';
-      m.strikeT = 260;
+      m.strikeT = 240;
       m.moving = false;
       m.path = null;
       return;
@@ -795,15 +2313,14 @@
   function chooseWander(m) {
     var opts = [];
     for (var i = 0; i < 4; i++) {
-      var d = ['up', 'down', 'left', 'right'][i];
-      var v = DIRV[d];
+      var d = DIRS[i], v = DIRV[d];
       if (walkable(maze, m.cx + v.x, m.cy + v.y)) opts.push({ d: d, x: m.cx + v.x, y: m.cy + v.y });
     }
     if (!opts.length) return false;
     var back = OPP[m.dir];
     var fwd = opts.filter(function (o) { return o.d === m.dir; });
     var noBack = opts.filter(function (o) { return o.d !== back; });
-    var pool = fwd.length && Math.random() < 0.55 ? fwd : (noBack.length ? noBack : opts);
+    var pool = fwd.length && rf() < 0.55 ? fwd : (noBack.length ? noBack : opts);
     var o2 = pool[rnd(pool.length)];
     monsterStep(m, o2.x, o2.y, m.idleStep);
     return true;
@@ -814,9 +2331,11 @@
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
 
-      // animation / motion integration
       m.anim += dt * 0.005;
-      if (m.hitBob > 0) m.hitBob = Math.max(0, m.hitBob - dt * 0.004);
+      if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt * 0.005);
+
+      if (m.state === 'dead') { m.deadT += dt; continue; }
+
       if (m.moving) {
         m.t += dt;
         var p = clamp(m.t / m.speedMs, 0, 1);
@@ -825,25 +2344,19 @@
         if (p >= 1) {
           m.moving = false;
           m.fx = m.cx; m.fy = m.cy;
-          if (m.state === 'dash') { dashStep(m); continue; }
+          if (m.state === 'dash') dashStep(m);
         }
         continue;
       }
 
-      if (m.state === 'dead') { m.deadT += dt; continue; }
       if (m.state === 'rest') {
         m.restT -= dt;
-        if (!m.faceSet) { m.faceSet = true; m.dir = OPP[m.dir] || m.dir; }
-        if (m.restT <= 0) { m.state = 'idle'; m.wait = 220; m.faceSet = false; }
+        if (m.restT <= 0) { m.state = 'idle'; m.wait = 200; }
         continue;
       }
       if (m.state === 'strike') {
         m.strikeT -= dt;
-        if (m.strikeT <= 0) {
-          m.state = 'rest';
-          m.restT = 620;
-          m.faceSet = false;
-        }
+        if (m.strikeT <= 0) { m.state = 'rest'; m.restT = 600; }
         continue;
       }
       if (m.attackCd > 0) m.attackCd -= dt;
@@ -852,13 +2365,12 @@
         if (m.windT <= 0) startCharge(m);
         continue;
       }
-      if (m.state === 'dash') { continue; }
+      if (m.state === 'dash') continue;
 
-      // dazzled by the flashlight beam?
       var dPlayer = gridDist(m.cx, m.cy, player.cx, player.cy);
       var lit = inBeam(m.cx, m.cy, dPlayer) && hasLine({ x: player.cx, y: player.cy }, { x: m.cx, y: m.cy }, maze);
-      if (lit && m.type !== 'charger' && dPlayer <= 4.0) {
-        m.dazzle = 900;
+      if (lit && m.type !== 'charger' && dPlayer <= 4.2) {
+        m.dazzle = 850;
         m.memory = 0;
         if (m.state === 'hunt' || m.state === 'search') {
           m.state = 'retreat';
@@ -868,30 +2380,25 @@
       }
       if (m.dazzle > 0) {
         m.dazzle -= dt;
-        m.wait = Math.max(m.wait, 60);
         if (m.dazzle > 0) continue;
       }
       if (m.state === 'retreat') {
         m.retreatT -= dt;
-        if (!m.path || m.retreatT <= 0) { m.state = 'search'; m.searchT = 1600; m.path = null; }
+        if (!m.path || m.retreatT <= 0) { m.state = 'search'; m.searchT = 1500; m.path = null; }
         else followPath(m, m.idleStep);
         continue;
       }
 
-      // perception
       var sees = monsterCanSee(m);
       if (sees) {
         m.lastSeen = { x: player.cx, y: player.cy };
-        m.alert = 1;
-        m.memory = 2100;
+        m.memory = 2200;
         if (m.type === 'charger') {
           var aligned = (m.cx === player.cx || m.cy === player.cy);
           if (aligned && m.state !== 'windup' && m.state !== 'dash' && dPlayer <= 8 && dPlayer > 1) {
             m.state = 'windup';
-            m.windT = 720;
-            m.chargeAxis = m.cx === player.cx ? 'y' : 'x';
+            m.windT = 700;
             m.chargeDir = dirBetween(m.cx, m.cy, player.cx, player.cy);
-            m.dodgeTarget = null;
             sfx('growl');
             continue;
           }
@@ -905,19 +2412,16 @@
         m.memory -= dt;
       }
 
-      // state machine
       if (m.state === 'hunt') {
         if (sees) {
-          // keep a menacing one-cell distance instead of hugging the player
           if (dPlayer <= 1) {
-            m.wait = 140;
             m.dir = dirBetween(m.cx, m.cy, player.cx, player.cy);
             continue;
           }
           m.repathT -= dt;
           if (m.repathT <= 0 || !m.path || !m.path.length) {
             m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
-            m.repathT = m.type === 'charger' ? 260 : 520;
+            m.repathT = m.type === 'charger' ? 280 : 520;
           }
           followPath(m, m.huntStep);
         } else {
@@ -937,10 +2441,7 @@
       if (m.state === 'search') {
         m.searchT -= dt;
         m.lookT -= dt;
-        if (m.lookT <= 0) {
-          m.dir = pick(['up', 'down', 'left', 'right']);
-          m.lookT = 420 + Math.random() * 340;
-        }
+        if (m.lookT <= 0) { m.dir = pick(DIRS); m.lookT = 400 + rf() * 340; }
         if (m.searchT <= 0) {
           m.state = 'idle';
           m.anchor = { x: m.cx, y: m.cy };
@@ -951,22 +2452,17 @@
         continue;
       }
 
-      // idle / patrol
       m.wait -= dt;
       if (m.wait > 0) continue;
-      m.wait = m.type === 'prowler' ? 260 + Math.random() * 520 : 420 + Math.random() * 900;
+      m.wait = m.type === 'prowler' ? 240 + rf() * 500 : 400 + rf() * 900;
 
-      if (m.type === 'prowler' || Math.random() < 0.42) {
-        if (m.patrol.length) {
-          if (!m.path || !m.path.length) {
-            m.pIdx = (m.pIdx + 1) % m.patrol.length;
-            var wp = m.patrol[m.pIdx];
-            m.path = pathTo(m.cx, m.cy, wp.x, wp.y);
-          }
-          if (!followPath(m, m.idleStep)) chooseWander(m);
-        } else {
-          chooseWander(m);
+      if ((m.type === 'prowler' || rf() < 0.45) && m.patrol.length) {
+        if (!m.path || !m.path.length) {
+          m.pIdx = (m.pIdx + 1) % m.patrol.length;
+          var wp = m.patrol[m.pIdx];
+          m.path = pathTo(m.cx, m.cy, wp.x, wp.y);
         }
+        if (!followPath(m, m.idleStep)) chooseWander(m);
       } else {
         chooseWander(m);
       }
@@ -980,31 +2476,40 @@
     m.state = 'dash';
     m.dashLeft = 6;
     m.dashDir = m.chargeDir;
+    sfx('dash');
     dashStep(m);
   }
 
   function dashStep(m) {
     var v = DIRV[m.dashDir];
     var nx = m.cx + v.x, ny = m.cy + v.y;
-    if (!walkable(maze, nx, ny) || m.dashLeft <= 0) {
+    if (!walkable(maze, nx, ny) || m.dashLeft <= 0 || (player && player.cx === nx && player.cy === ny)) {
       m.state = 'rest';
-      m.restT = 820;
+      m.restT = 800;
       cameraShake(3);
       return;
     }
     m.path = null;
     m.moving = true;
     m.t = 0;
-    m.speedMs = 92;
+    m.speedMs = 90;
     m.dir = m.dashDir;
     m.ax = m.cx; m.ay = m.cy;
     m.cx = nx; m.cy = ny;
     m.dashLeft--;
-    m.afterDash = true;
+  }
+
+  function inBeam(cx, cy, dist) {
+    if (!player || S.battery <= 1) return false;
+    if (dist > 5.4) return false;
+    var ang = Math.atan2(isoY(cx, cy) - isoY(player.fx, player.fy), isoX(cx, cy) - isoX(player.fx, player.fy));
+    var base = DIR_ANG[player.dir];
+    var diff = Math.atan2(Math.sin(ang - base), Math.cos(ang - base));
+    return Math.abs(diff) < 0.66;
   }
 
   function checkMonsters() {
-    if (invuln > 0) return;
+    if (invuln > 0 || !player) return;
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
       if (m.state === 'dead') continue;
@@ -1012,966 +2517,314 @@
       var lunging = (m.state === 'dash' || m.state === 'strike' || m.state === 'windup');
       var touching = d === 0 || (d === 1 && (lunging || m.attackCd <= 0));
       if (!touching) continue;
-      // only hit from the front-ish, so sneaking past behind them works
       var facing = true;
       if (d === 1) {
         var v = DIRV[m.dir];
         facing = (m.cx + v.x === player.cx && m.cy + v.y === player.cy);
       }
       if (!facing && !lunging) continue;
-      damage(m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
-      sfx('hurt');
+      damage(1, m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
       m.attackCd = 3000;
       m.moving = false;
       if (m.ax !== undefined) { m.cx = m.ax; m.cy = m.ay; m.fx = m.ax; m.fy = m.ay; }
       m.state = 'rest';
-      m.restT = 1500 + Math.random() * 500;
-      m.faceSet = false;
-      m.hitBob = 1;
+      m.restT = 1400 + rf() * 500;
+      m.hitFlash = 0.5;
       m.path = null;
       cameraShake(9);
       return;
     }
   }
 
-  function inBeam(cx, cy, dist) {
-    if (!player || S.battery <= 1) return false;
-    if (dist > 5.2) return false;
-    var ang = Math.atan2(isoY(cx, cy) - isoY(player.fx, player.fy), isoX(cx, cy) - isoX(player.fx, player.fy));
-    var base = DIR_ANG[player.dir];
-    var diff = Math.atan2(Math.sin(ang - base), Math.cos(ang - base));
-    return Math.abs(diff) < 0.62;
-  }
-
-  function damage(msg) {
-    invuln = 2.1;
-    S.hp--;
+  function damage(amount, msg) {
+    invuln = 2.0;
+    S.hp -= amount;
     cameraShake(11);
     flash = 0.6;
     updateHud();
+    addFeed(msg || 'Zərbə aldın', 'hurt');
+    netEvent({ t: 'hurt', hp: S.hp });
+    netPresence();
     if (S.hp <= 0) gameOver();
     else flashPrompt(msg || 'Diqqətli ol!', 1100);
   }
 
   function cameraShake(v) { shake = Math.max(shake, v); }
 
-  // ---------------------------------------------------------- sprite helpers
-  function blit(img, col, row, dx, dy, w, h, alpha) {
-    if (!img) return;
-    if (alpha !== undefined) { ctx.globalAlpha = alpha; }
-    ctx.drawImage(img, col * SRC, row * SRC, SRC, SRC, dx, dy, w, h);
-    if (alpha !== undefined) { ctx.globalAlpha = 1; }
+  // ---------------------------------------------------------- authority
+  // In a room exactly one client simulates the beasts: the host. Everyone else
+  // renders the host's snapshots. Offline play is always authoritative.
+  function isAuthority() {
+    if (!NET || !NET.isOnline()) return true;
+    return NET.isHost();
   }
 
-  function uiBlit(c, img, pos, dx, dy, w, h) {
-    if (!img) return;
-    c.drawImage(img, pos[0] * UI_SRC, pos[1] * UI_SRC, UI_SRC, UI_SRC, dx, dy, w, h);
+  // The room code *is* the seed, so every client walks the same dungeon with
+  // zero negotiation. Solo runs get a random seed.
+  function roomSeed() {
+    if (NET && NET.isOnline() && NET.roomCode) {
+      var s = 0;
+      var code = NET.roomCode;
+      for (var i = 0; i < code.length; i++) s = (Math.imul(s, 31) + code.charCodeAt(i)) >>> 0;
+      return s;
+    }
+    return Math.floor(Math.random() * 2147483647);
   }
 
-  // ---------------------------------------------------------- textures
-  function buildTextures() {
-    // ---- floor slabs: warm flagstones laid in an iso diamond
-    TEX.floor = [];
-    for (var i = 0; i < 6; i++) {
-      var cv = document.createElement('canvas');
-      cv.width = HW * 2; cv.height = HH * 2;
-      var g = cv.getContext('2d');
-      g.beginPath();
-      g.moveTo(HW, 0); g.lineTo(HW * 2, HH); g.lineTo(HW, HH * 2); g.lineTo(0, HH);
-      g.closePath();
-      var base = 66 + (i % 3) * 5 + Math.floor(Math.random() * 9);
-      var lg = g.createLinearGradient(HW * 0.2, 0, HW * 1.8, HH * 2);
-      lg.addColorStop(0, 'rgb(' + (base + 10) + ',' + (base + 9) + ',' + (base + 4) + ')');
-      lg.addColorStop(0.5, 'rgb(' + base + ',' + (base - 2) + ',' + (base - 8) + ')');
-      lg.addColorStop(1, 'rgb(' + (base - 20) + ',' + (base - 22) + ',' + (base - 24) + ')');
-      g.fillStyle = lg;
-      g.fill();
-      g.save();
-      g.clip();
-      // stone grain + pits
-      for (var s2 = 0; s2 < 60; s2++) {
-        var sx = Math.random() * HW * 2, sy = Math.random() * HH * 2;
-        var dark = Math.random() < 0.62;
-        g.fillStyle = 'rgba(' + (dark ? '26,22,16,' : '190,176,146,') + (0.03 + Math.random() * 0.14) + ')';
-        g.fillRect(sx, sy, 1 + rnd(4), 1 + rnd(2));
+  // ---------------------------------------------------------- multiplayer glue
+  var NET = window.EmberNet || null;
+  var netDirty = false, netPosT = 0, netSnapT = 0, netSlide = 0;
+  var lastBroadcast = { x: -1, y: -1, d: '', m: 0 };
+
+  function netEvent(payload) {
+    if (!NET || !NET.isOnline()) return;
+    payload.i = NET.selfId;
+    NET.sendEv(payload);
+  }
+  function netPresence() {
+    if (!NET || !NET.isOnline()) return;
+    NET.updatePresence({ hp: S.hp, lv: S.level, w: curWeaponKey() });
+  }
+  function addFeed(text, kind) {
+    if (!elFeed) return;
+    var d = document.createElement('div');
+    d.className = 'feed-item' + (kind ? ' ' + kind : '');
+    d.textContent = text;
+    elFeed.appendChild(d);
+    while (elFeed.children.length > 5) elFeed.removeChild(elFeed.firstChild);
+    setTimeout(function () {
+      d.classList.add('fading');
+      setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 600);
+    }, 4200);
+  }
+
+  function ensureRemote(id, prof) {
+    var r = remotes[id];
+    if (r) {
+      if (prof) {
+        r.name = prof.name || r.name;
+        r.color = prof.color || r.color;
+        r.hp = typeof prof.hp === 'number' ? prof.hp : r.hp;
       }
-      // hairline cracks
-      if (Math.random() < 0.6) {
-        g.strokeStyle = 'rgba(24,20,14,0.4)';
-        g.lineWidth = 1;
-        g.beginPath();
-        var cxp = HW * 0.5 + Math.random() * HW, cyp = HH * 0.4 + Math.random() * HH;
-        g.moveTo(cxp, cyp);
-        for (var t2 = 0; t2 < 3; t2++) {
-          cxp += (Math.random() - 0.5) * 26; cyp += (Math.random() - 0.5) * 14;
-          g.lineTo(cxp, cyp);
-        }
-        g.stroke();
-      }
-      // top-left highlight sheen
-      var sheen = g.createLinearGradient(0, 0, HW * 1.2, HH * 1.4);
-      sheen.addColorStop(0, 'rgba(255,236,196,0.10)');
-      sheen.addColorStop(1, 'rgba(255,236,196,0)');
-      g.fillStyle = sheen;
-      g.fillRect(0, 0, HW * 2, HH * 2);
-      g.restore();
-      // grout line
-      g.strokeStyle = 'rgba(16,12,9,0.85)';
-      g.lineWidth = 1.6;
-      g.stroke();
-      TEX.floor.push(cv);
+      return r;
     }
-
-    var tileSrc = IMG.tiles;
-
-    // ---- wall faces: take a stone-block patch from the atlas, tint and shade it.
-    function stoneFace(w, h, dark) {
-      var cv = document.createElement('canvas');
-      cv.width = w; cv.height = h;
-      var g = cv.getContext('2d');
-      g.drawImage(tileSrc, SRC * 0 + 6, SRC * 1 + 30, SRC - 12, SRC - 40, 0, 0, w, h);
-      // vertical brick courses repeat nicely at this scale
-      g.globalCompositeOperation = 'source-atop';
-      var vg = g.createLinearGradient(0, 0, 0, h);
-      vg.addColorStop(0, 'rgba(196,206,220,0.12)');
-      vg.addColorStop(0.14, 'rgba(0,0,0,0.05)');
-      vg.addColorStop(0.7, 'rgba(0,0,0,0.22)');
-      vg.addColorStop(1, 'rgba(0,0,0,0.62)');
-      g.fillStyle = vg;
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = 'rgba(10,16,26,' + dark + ')';
-      g.fillRect(0, 0, w, h);
-      g.globalCompositeOperation = 'source-over';
-      return cv;
-    }
-    TEX.faceA = stoneFace(HW + 2, WALL_H, 0.16);  // left face (towards +y)
-    TEX.faceB = stoneFace(HW + 2, WALL_H, 0.0);   // right face (towards +x)
-    // bright lip along the top of each face, so blocks read as solid stone
-    [TEX.faceA, TEX.faceB].forEach(function (cv2) {
-      var g2 = cv2.getContext('2d');
-      var lip = g2.createLinearGradient(0, 0, 0, 10);
-      lip.addColorStop(0, 'rgba(214,224,236,0.5)');
-      lip.addColorStop(1, 'rgba(214,224,236,0)');
-      g2.fillStyle = lip;
-      g2.fillRect(0, 0, cv2.width, 10);
-    });
-
-    // ---- cap: top of a wall block, stone slab diamond
-    var capCv = document.createElement('canvas');
-    capCv.width = HW * 2; capCv.height = HH * 2;
-    var cg = capCv.getContext('2d');
-    cg.beginPath();
-    cg.moveTo(HW, 0); cg.lineTo(HW * 2, HH); cg.lineTo(HW, HH * 2); cg.lineTo(0, HH);
-    cg.closePath();
-    cg.save();
-    cg.clip();
-    cg.fillStyle = '#5d6470';
-    cg.fillRect(0, 0, HW * 2, HH * 2);
-    cg.globalAlpha = 0.30;
-    cg.drawImage(tileSrc, 8, 8, SRC - 16, SRC - 16, 0, 0, HW * 2, HH * 2);
-    cg.globalAlpha = 1;
-    var tg = cg.createLinearGradient(HW * 0.4, 0, HW * 1.6, HH * 2);
-    tg.addColorStop(0, 'rgba(232,238,246,0.34)');
-    tg.addColorStop(0.5, 'rgba(96,104,116,0.18)');
-    tg.addColorStop(1, 'rgba(14,18,24,0.55)');
-    cg.fillStyle = tg;
-    cg.fillRect(0, 0, HW * 2, HH * 2);
-    // pebble grain
-    for (var q = 0; q < 40; q++) {
-      cg.fillStyle = 'rgba(' + (rnd(2) ? '30,34,40,' : '190,198,210,') + (0.04 + Math.random() * 0.09) + ')';
-      cg.fillRect(Math.random() * HW * 2, Math.random() * HH * 2, 1 + rnd(3), 1 + rnd(2));
-    }
-    cg.restore();
-    cg.strokeStyle = 'rgba(6,8,12,0.85)';
-    cg.lineWidth = 1.4;
-    cg.stroke();
-    // top rim light
-    cg.beginPath();
-    cg.moveTo(HW, 0); cg.lineTo(0, HH); cg.lineTo(HW, HH * 2);
-    cg.strokeStyle = 'rgba(226,234,244,0.30)';
-    cg.lineWidth = 1.6;
-    cg.stroke();
-    TEX.cap = capCv;
-
-    // soft radial blob for glows
-    var dot = document.createElement('canvas');
-    dot.width = dot.height = 32;
-    var dg = dot.getContext('2d');
-    var rg = dg.createRadialGradient(16, 16, 0, 16, 16, 16);
-    rg.addColorStop(0, 'rgba(255,255,255,1)');
-    rg.addColorStop(0.4, 'rgba(255,255,255,0.65)');
-    rg.addColorStop(1, 'rgba(255,255,255,0)');
-    dg.fillStyle = rg;
-    dg.fillRect(0, 0, 32, 32);
-    TEX.dot = dot;
-  }
-
-  function makeDust() {
-    dust = [];
-    var n = 46;
-    var cols = maze ? maze.cols : 12, rows = maze ? maze.rows : 12;
-    for (var i = 0; i < n; i++) {
-      dust.push({
-        gx: Math.random() * cols, gy: Math.random() * rows,
-        z: Math.random() * 60, sp: 4 + Math.random() * 10,
-        ph: Math.random() * 6.28, a: 0.12 + Math.random() * 0.3
-      });
-    }
-  }
-
-  // ---------------------------------------------------------- world render
-  function resize() {
-    view.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(window.innerWidth * view.dpr);
-    canvas.height = Math.floor(window.innerHeight * view.dpr);
-    canvas.style.width = window.innerWidth + 'px';
-    canvas.style.height = window.innerHeight + 'px';
-    lightCanvas.width = Math.max(2, Math.ceil(canvas.width / 2));
-    lightCanvas.height = Math.max(2, Math.ceil(canvas.height / 2));
-    recomputeZoom();
-  }
-
-  function visibleRange() {
-    // convert the four screen corners back into grid space (generous margin)
-    var vs = viewSize(), z = view.zoom;
-    var minGX = 1e9, maxGX = -1e9, minGY = 1e9, maxGY = -1e9;
-    var corners = [[0, 0], [vs.w, 0], [0, vs.h], [vs.w, vs.h]];
-    for (var i = 0; i < corners.length; i++) {
-      var wx = (corners[i][0] - vs.w / 2) / z + cam.x;
-      var wy = (corners[i][1] - vs.h / 2) / z + cam.y;
-      var gx = (wx / HW + wy / HH) / 2;
-      var gy = (wy / HH - wx / HW) / 2;
-      minGX = Math.min(minGX, gx); maxGX = Math.max(maxGX, gx);
-      minGY = Math.min(minGY, gy); maxGY = Math.max(maxGY, gy);
-    }
-    return {
-      x0: clamp(Math.floor(minGX) - 3, -2, maze.cols + 1),
-      x1: clamp(Math.ceil(maxGX) + 3, -2, maze.cols + 1),
-      y0: clamp(Math.floor(minGY) - 3, -2, maze.rows + 1),
-      y1: clamp(Math.ceil(maxGY) + 3, -2, maze.rows + 1)
+    r = remotes[id] = {
+      id: id,
+      name: (prof && prof.name) || 'Oyunçu',
+      color: (prof && prof.color) || '#67d5c1',
+      hp: (prof && prof.hp) || 3,
+      cx: maze ? maze.start.x : 1, cy: maze ? maze.start.y : 1,
+      fx: maze ? maze.start.x : 1, fy: maze ? maze.start.y : 1,
+      ax: maze ? maze.start.x : 1, ay: maze ? maze.start.y : 1,
+      dir: 'down', frame: 0, anim: 0, moving: false, t: 0,
+      stepMs: MOVE_MS, bump: 0, invuln: 0, lastAt: 0
     };
+    addFeed(r.name + ' qoşuldu', 'join');
+    return r;
   }
 
-  function setWorldTransform() {
-    var vs = viewSize();
-    var sx = 0, sy = 0;
-    if (shake > 0.2) {
-      sx = (Math.random() - 0.5) * shake;
-      sy = (Math.random() - 0.5) * shake;
+  function onNetPos(d) {
+    if (!d || !maze) return;
+    var r = ensureRemote(d.i);
+    if (d.i === NET.selfId) return;
+    r.name = d.n || r.name;
+    r.color = d.c || r.color;
+    if (typeof d.h === 'number') r.hp = d.h;
+
+    var nx = d.x | 0, ny = d.y | 0;
+    if (nx === r.cx && ny === r.cy) {
+      if (d.d) r.dir = d.d;
+      return;
     }
-    ctx.setTransform(
-      view.dpr * view.zoom, 0, 0, view.dpr * view.zoom,
-      view.dpr * (vs.w / 2 - cam.x * view.zoom + sx),
-      view.dpr * (vs.h / 2 - cam.y * view.zoom + sy)
-    );
-  }
-
-  function drawFloorTile(gx, gy) {
-    var x = isoX(gx, gy), y = isoY(gx, gy);
-    var h = hash2(Math.round(gx * 13 + 7), Math.round(gy * 19 + 3));
-    var t = TEX.floor[Math.floor(h * TEX.floor.length) % TEX.floor.length];
-    ctx.drawImage(t, x - HW - 0.5, y - HH - 0.5, HW * 2 + 1, HH * 2 + 1);
-  }
-
-  // A wall block: two visible faces (+x and +y) drawn as sheared parallelograms,
-  // plus a stone cap. Faces are only drawn when exposed to open space.
-  function drawWallBlock(gx, gy) {
-    var x = isoX(gx, gy), y = isoY(gx, gy);
-    var topY = y - WALL_H;
-
-    // fade walls that stand between the camera and the player
-    var occl = (gx === player.cx + 1 && gy === player.cy) ||
-               (gx === player.cx && gy === player.cy + 1) ||
-               (gx === player.cx + 1 && gy === player.cy + 1);
-    if (occl) {
-      ctx.save();
-      ctx.globalAlpha = 0.42;
-    }
-
-    // --- left-front face (towards +y)
-    if (!isWall(gx, gy + 1)) {
-      ctx.save();
-      ctx.translate(x + HW, topY);
-      ctx.transform(-1, HH / HW, 0, 1, 0, 0);
-      ctx.drawImage(TEX.faceA, 0, 0, HW + 1, WALL_H);
-      ctx.restore();
-    }
-    // --- right-front face (towards -x on screen = +y in grid terms is handled above)
-    if (!isWall(gx - 1, gy)) {
-      ctx.save();
-      ctx.translate(x - HW, topY);
-      ctx.transform(1, HH / HW, 0, 1, 0, 0);
-      ctx.drawImage(TEX.faceB, 0, 0, HW + 1, WALL_H);
-      ctx.restore();
-    }
-
-    // --- cap
-    ctx.drawImage(TEX.cap, x - HW, topY - HH, HW * 2, HH * 2);
-
-    // --- silhouette outlines on exposed vertical edges
-    ctx.strokeStyle = 'rgba(4,5,8,0.85)';
-    ctx.lineWidth = 1.2;
-    if (!isWall(gx, gy + 1)) {
-      ctx.beginPath();
-      ctx.moveTo(x + HW, topY);
-      ctx.lineTo(x, topY + HH);
-      ctx.lineTo(x, topY + HH + WALL_H);
-      ctx.lineTo(x + HW, topY + WALL_H);
-      ctx.closePath();
-      ctx.stroke();
-    }
-    if (!isWall(gx - 1, gy)) {
-      ctx.beginPath();
-      ctx.moveTo(x - HW, topY);
-      ctx.lineTo(x, topY + HH);
-      ctx.lineTo(x, topY + HH + WALL_H);
-      ctx.lineTo(x - HW, topY + WALL_H);
-      ctx.closePath();
-      ctx.stroke();
-    }
-
-    if (occl) ctx.restore();
-  }
-
-  function isWall(gx, gy) {
-    if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) return true;
-    return maze.grid[maze.idx(gx, gy)] === 1;
-  }
-
-  function drawExitGate(gx, gy) {
-    var x = isoX(gx, gy), y = isoY(gx, gy);
-    var open = S.hasKey;
-    var col = open ? 2 : 3, row = 2;
-    var w = HW * 2 * 0.92, hgt = w;
-    ctx.save();
-    ctx.globalAlpha = open ? 0.98 : 0.92;
-    ctx.drawImage(IMG.tiles, col * SRC, row * SRC, SRC, SRC, x - w / 2, y - hgt * 0.82, w, hgt);
-    ctx.restore();
-    // glow on the floor under the gate
-    var t = performance.now() * 0.001;
-    var pulse = open ? 0.42 + Math.sin(t * 2.4) * 0.12 : 0.2;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var g = ctx.createRadialGradient(x, y + HH * 0.2, 0, x, y + HH * 0.2, HW * 1.3);
-    g.addColorStop(0, 'rgba(255,190,90,' + pulse + ')');
-    g.addColorStop(1, 'rgba(255,150,50,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(x, y + HH * 0.2, HW * 1.3, HH * 0.85, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function drawTrap(tr) {
-    var x = isoX(tr.cx, tr.cy), y = isoY(tr.cx, tr.cy);
-    // the trap plate sits flush with the floor diamond; spikes pop up when armed
-    var armed = tr.cool <= 0;
-    var tv = armed ? T.spikes : T.spikesMid;
-    ctx.save();
-    ctx.globalAlpha = 0.92;
-    ctx.drawImage(IMG.traps, (T.plate % 8) * SRC, 0, SRC, SRC,
-      x - HW * 0.86, y - HH * 0.86, HW * 1.72, HH * 1.72);
-    if (tr.warn > 0) {
-      ctx.globalAlpha = clamp(tr.warn, 0, 1);
-      ctx.drawImage(IMG.traps, (tv % 8) * SRC, 0, SRC, SRC,
-        x - HW * 0.9, y - HH * 1.5, HW * 1.8, HH * 1.9);
-    }
-    ctx.restore();
-  }
-
-  function drawProp(pr) {
-    var x = isoX(pr.cx, pr.cy), y = isoY(pr.cx, pr.cy);
-    var s = CELL_PROPS;
-    if (pr.flat) {
-      ctx.save();
-      ctx.globalAlpha = 0.8;
-      ctx.drawImage(IMG.props, pr.spr[0] * SRC, pr.spr[1] * SRC, SRC, SRC,
-        x - s * 0.5, y - s * 0.28, s, s * 0.62);
-      ctx.restore();
+    // only accept moves onto walkable neighbour cells (cheap sanity check)
+    if (!walkable(maze, nx, ny)) return;
+    if (gridDist(nx, ny, r.cx, r.cy) > 2) {
+      r.cx = nx; r.cy = ny; r.fx = nx; r.fy = ny; r.moving = false;
     } else {
-      // shadow
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.beginPath();
-      ctx.ellipse(x, y + HH * 0.12, s * 0.26, HH * 0.34, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.drawImage(IMG.props, pr.spr[0] * SRC, pr.spr[1] * SRC, SRC, SRC,
-        x - s * 0.42, y - s * 0.72, s * 0.84, s * 0.84);
+      r.ax = r.fx; r.ay = r.fy;
+      r.cx = nx; r.cy = ny;
+      r.moving = true;
+      r.t = 0;
+      r.stepMs = clamp(d.ms || MOVE_MS, 90, 400);
     }
-  }
-  var CELL_PROPS = 92;
-
-  function drawChest(ch) {
-    var x = isoX(ch.cx, ch.cy), y = isoY(ch.cx, ch.cy);
-    var s = 78;
-    var cell = ch.open ? I.chestOpen : (ch.kind === 'key' ? I.chestLocked : I.chest);
-    var bob = ch.kind === 'key' && !ch.open ? Math.sin(performance.now() * 0.0026) * 2.2 : 0;
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + HH * 0.1, s * 0.28, HH * 0.32, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (ch.kind === 'key' && !ch.open) {
-      var pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.003);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var g = ctx.createRadialGradient(x, y - s * 0.25, 0, x, y - s * 0.25, s * 0.85);
-      g.addColorStop(0, 'rgba(255,196,96,' + (0.18 + pulse * 0.2) + ')');
-      g.addColorStop(1, 'rgba(255,150,40,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y - s * 0.2, s * 0.85, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.drawImage(IMG.items, cell[0] * SRC, cell[1] * SRC, SRC, SRC,
-      x - s * 0.42, y - s * 0.66 + bob, s * 0.84, s * 0.84);
-    if (ch.open && ch.openT < 900) {
-      var a = 1 - ch.openT / 900;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var g2 = ctx.createRadialGradient(x, y - s * 0.3, 0, x, y - s * 0.3, s * 0.9);
-      g2.addColorStop(0, 'rgba(255,220,140,' + (a * 0.55) + ')');
-      g2.addColorStop(1, 'rgba(255,170,60,0)');
-      ctx.fillStyle = g2;
-      ctx.beginPath();
-      ctx.arc(x, y - s * 0.3, s * 0.9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+    if (d.d) r.dir = d.d;
+    r.lastAt = performance.now();
   }
 
-  function drawPickup(it) {
-    var x = isoX(it.cx, it.cy), y = isoY(it.cx, it.cy);
-    var now = performance.now() * 0.001;
-    var bob = Math.sin(now * 2.3 + it.t) * 3.2;
-    var s = it.type === 'coin' ? 40 : 56;
-    var spr = it.type === 'battery' ? I.battery : (it.type === 'potion' ? I.potionRed : I.coinBag);
-    var col = it.type === 'battery' ? '255,214,110' : (it.type === 'potion' ? '255,120,120' : '255,200,90');
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var g = ctx.createRadialGradient(x, y, 0, x, y, s * 1.1);
-    g.addColorStop(0, 'rgba(' + col + ',0.30)');
-    g.addColorStop(1, 'rgba(' + col + ',0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(x, y, s * 1.1, s * 0.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    ctx.drawImage(IMG.items, spr[0] * SRC, spr[1] * SRC, SRC, SRC,
-      x - s * 0.35, y - s * 0.68 + bob, s * 0.7, s * 0.7);
-  }
-
-  function drawPlayerSprite() {
-    var x = isoX(player.fx, player.fy), y = isoY(player.fx, player.fy);
-    var sz = SRC * EQUIP;
-    var px = x - sz / 2, py = y - sz * 0.72;
-    if (player.bump > 0) {
-      var bv = DIRV[player.dir];
-      px -= bv.x * player.bump * 0.7;
-      py -= bv.y * player.bump * 0.7;
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + HH * 0.06, SRC * 0.15, HH * 0.30, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.save();
-    if (invuln > 0 && Math.floor(invuln * 12) % 2 === 0) ctx.globalAlpha = 0.42;
-    var col = clamp(player.frame, 0, 5);
-    var row = DIR_IDX[player.dir];
-    ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
-    ctx.restore();
-    // warm rim light from the head lamp
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var rim = ctx.createRadialGradient(x, y - sz * 0.52, sz * 0.02, x, y - sz * 0.52, sz * 0.52);
-    rim.addColorStop(0, 'rgba(255,206,140,0.22)');
-    rim.addColorStop(1, 'rgba(255,170,80,0)');
-    ctx.fillStyle = rim;
-    ctx.beginPath();
-    ctx.arc(x, y - sz * 0.52, sz * 0.52, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function monsterRow(m) {
-    if (m.state === 'dead') return 3;
-    if (m.state === 'windup' || m.state === 'dash' || m.state === 'strike') return 2;
-    if (m.state === 'hunt' || m.state === 'retreat' || m.state === 'search') return 1;
-    return 0;
-  }
-
-  function drawMonsterSprite(m) {
-    var x = isoX(m.fx, m.fy), y = isoY(m.fx, m.fy);
-    var base = SRC * (m.type === 'charger' ? 0.84 : 0.92);
-    var row = monsterRow(m);
-    var col = Math.floor(m.anim) % 4;
-    var scl = base * (m.state === 'windup' ? 1 + Math.sin(performance.now() * 0.02) * 0.07 : 1);
-    var px = x - scl / 2;
-    var py = y - scl * 0.70;
-    ctx.fillStyle = 'rgba(0,0,0,0.42)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + HH * 0.05, scl * 0.19, HH * 0.30, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.save();
-    if (m.state === 'dead') ctx.globalAlpha = clamp(1 - m.deadT / 700, 0, 1);
-    if (m.dir === 'left') {
-      ctx.translate(x + scl / 2, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(IMG.monsters, col * SRC, row * SRC, SRC, SRC, -scl / 2, py, scl, scl);
-    } else {
-      ctx.drawImage(IMG.monsters, col * SRC, row * SRC, SRC, SRC, px, py, scl, scl);
-    }
-    ctx.restore();
-  }
-
-  function drawWatchers() {
-    // ravens lurking in the void, eyes glowing, wings stirring
-    var t = performance.now() * 0.001;
-    for (var i = 0; i < lurkers.length; i++) {
-      var w = lurkers[i];
-      var x = isoX(w.gx, w.gy), y = isoY(w.gx, w.gy);
-      var sway = Math.sin(t * 0.9 + w.seed) * 8;
-      var sz = 128 * w.scale;
-      ctx.save();
-      ctx.globalAlpha = 0.42;
-      ctx.drawImage(IMG.monsters, (Math.floor(t * 0.55 + w.seed) % 2) * SRC, 0, SRC, SRC,
-        x - sz / 2 + sway, y - sz * 0.72 + Math.sin(t * 1.3 + w.seed) * 5, sz, sz);
-      ctx.restore();
-      // burning eyes
-      var ex = x + sway + sz * 0.06, ey = y - sz * 0.42;
-      var blink = (Math.sin(t * 1.7 + w.seed * 5) > -0.93) ? 1 : 0.12;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      var r = 13 * w.scale;
-      var g = ctx.createRadialGradient(ex, ey, 0, ex, ey, r);
-      g.addColorStop(0, 'rgba(255,120,50,' + (0.55 * blink) + ')');
-      g.addColorStop(0.35, 'rgba(255,60,20,' + (0.3 * blink) + ')');
-      g.addColorStop(1, 'rgba(255,40,10,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(ex, ey, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+  function onNetEv(d) {
+    if (!d || !NET) return;
+    if (d.i === NET.selfId) return;
+    switch (d.t) {
+      case 'chest':
+        var c = null;
+        for (var i = 0; i < chests.length; i++) {
+          if (chests[i].cx === d.x && chests[i].cy === d.y) { c = chests[i]; break; }
+        }
+        if (c && !c.open) {
+          c.open = true; c.openT = 0;
+          spawnBurst('gold', c.cx, c.cy, 8);
+        }
+        break;
+      case 'key':
+        S.hasKey = true;
+        sfx('key');
+        flashPrompt('Komanda yoldaşı açarı tapdı!', 2200);
+        addFeed('Açar tapıldı (komanda)', 'key');
+        updateHud();
+        break;
+      case 'pick':
+        for (var p = pickups.length - 1; p >= 0; p--) {
+          if (pickups[p].cx === d.x && pickups[p].cy === d.y) { pickups.splice(p, 1); break; }
+        }
+        break;
+      case 'trap':
+        for (var t2 = 0; t2 < traps.length; t2++) {
+          if (traps[t2].cx === d.x && traps[t2].cy === d.y) {
+            traps[t2].cool = 2.2;
+            traps[t2].seen = true;
+            break;
+          }
+        }
+        break;
+      case 'kill':
+        for (var m = 0; m < monsters.length; m++) {
+          if (monsters[m].uid === d.u && monsters[m].state !== 'dead') {
+            monsters[m].hp = 0;
+            monsters[m].state = 'dead';
+            monsters[m].deadT = 0;
+            monsters[m].moving = false;
+            spawnBurst('blood', monsters[m].cx, monsters[m].cy, 10);
+            break;
+          }
+        }
+        break;
+      case 'hurt':
+        addFeed('Komanda yoldaşı yaralandı', 'hurt');
+        break;
+      case 'shot':
+      case 'melee':
+        var rr = remotes[d.i];
+        if (rr) {
+          rr.dir = d.d || rr.dir;
+          var dv = DIRV[rr.dir];
+          if (d.t === 'shot') {
+            var mx2 = isoX(rr.fx, rr.fy) + dv.x * 32;
+            var my2 = isoY(rr.fx, rr.fy) + dv.y * 16 - 28;
+            spawnParticle('flash', mx2, my2, {
+              spr: W[(WEAPONS[d.k] && WEAPONS[d.k].flash) || 'flashMed'],
+              life: 0.13, size: 62, rot: DIR_ANG[rr.dir] + (dv.x ? 0 : Math.PI / 2)
+            });
+          }
+        }
+        break;
+      case 'level':
+        if (d.lv && d.lv !== S.level) {
+          startLevel(d.lv, true);
+          addFeed('Mərhələ ' + d.lv + ' — komanda irəlilədi', 'level');
+        }
+        break;
+      case 'req':
+        if (NET.isHost()) broadcastSnapshot();
+        break;
+      case 'down':
+        addFeed('Komanda yoldaşı yıxıldı', 'hurt');
+        break;
     }
   }
 
-  function drawSparks() {
-    for (var i = sparks.length - 1; i >= 0; i--) {
-      var s = sparks[i];
-      s.life -= 1 / 60;
-      if (s.life <= 0) { sparks.splice(i, 1); continue; }
-      s.x += s.vx; s.y += s.vy; s.vy += 0.14;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = clamp(s.life, 0, 1);
-      ctx.fillStyle = s.color;
-      ctx.fillRect(s.x - 1.5, s.y - 1.5, 3, 3);
-      ctx.restore();
-    }
-  }
-
-  var sparks = [];
-  function spawnSpark(cx, cy, kind) {
-    var x = isoX(cx, cy), y = isoY(cx, cy) - 24;
-    for (var i = 0; i < 14; i++) {
-      sparks.push({
-        x: x, y: y - 10,
-        vx: (Math.random() - 0.5) * 3.2,
-        vy: -Math.random() * 3.2 - 0.6,
-        life: 0.6 + Math.random() * 0.5,
-        color: kind === 'gold' ? '#ffd06a' : '#9fd7ff'
-      });
-    }
-  }
-
-  function render() {
-    if (!maze || !player) return;
-    var vs = viewSize();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    var bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bg.addColorStop(0, '#04050a');
-    bg.addColorStop(1, '#020206');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    setWorldTransform();
-    var R = visibleRange();
-
-    // ---- floors
-    for (var gy = R.y0; gy <= R.y1; gy++) {
-      for (var gx = R.x0; gx <= R.x1; gx++) {
-        if (gx < 0 || gy < 0 || gx >= maze.cols || gy >= maze.rows) continue;
-        if (maze.grid[maze.idx(gx, gy)] === 0) drawFloorTile(gx, gy);
+  function applySnapshot(d) {
+    if (!d || !d.m || !Array.isArray(d.m)) return;
+    for (var i = 0; i < d.m.length; i++) {
+      var sm = d.m[i];
+      var target = null;
+      for (var j = 0; j < monsters.length; j++) {
+        if (monsters[j].uid === sm.u) { target = monsters[j]; break; }
       }
-    }
-
-    // ---- traps & ground decals
-    for (var ti = 0; ti < traps.length; ti++) {
-      var tr = traps[ti];
-      if (tr.cx < R.x0 || tr.cx > R.x1 || tr.cy < R.y0 || tr.cy > R.y1) continue;
-      drawTrap(tr);
-    }
-    for (var pi = 0; pi < props.length; pi++) {
-      var pr = props[pi];
-      if (!pr.flat) continue;
-      if (pr.cx < R.x0 || pr.cx > R.x1 || pr.cy < R.y0 || pr.cy > R.y1) continue;
-      drawProp(pr);
-    }
-
-    // ---- exit gate
-    drawExitGate(maze.exit.x, maze.exit.y);
-
-    // ---- depth sorted world objects (walls + entities), iso painter order
-    var drawables = [];
-
-    for (var wy = R.y0; wy <= R.y1; wy++) {
-      for (var wx = R.x0; wx <= R.x1; wx++) {
-        if (wx < 0 || wy < 0 || wx >= maze.cols || wy >= maze.rows) continue;
-        if (maze.grid[maze.idx(wx, wy)] !== 1) continue;
-        drawables.push({ d: wx + wy, k: 0, wx: wx, wy: wy });
-      }
-    }
-    for (var pp = 0; pp < props.length; pp++) {
-      var prop = props[pp];
-      if (prop.flat) continue;
-      if (prop.cx < R.x0 || prop.cx > R.x1 || prop.cy < R.y0 || prop.cy > R.y1) continue;
-      drawables.push({ d: prop.cx + prop.cy + 0.001, k: 1, o: prop });
-    }
-    for (var cc = 0; cc < chests.length; cc++) {
-      var ch = chests[cc];
-      if (ch.cx < R.x0 - 1 || ch.cx > R.x1 + 1 || ch.cy < R.y0 - 1 || ch.cy > R.y1 + 1) continue;
-      drawables.push({ d: ch.cx + ch.cy + 0.002, k: 2, o: ch });
-    }
-    for (var pk = 0; pk < pickups.length; pk++) {
-      var pu = pickups[pk];
-      if (pu.cx < R.x0 - 1 || pu.cx > R.x1 + 1 || pu.cy < R.y0 - 1 || pu.cy > R.y1 + 1) continue;
-      drawables.push({ d: pu.cx + pu.cy + 0.003, k: 3, o: pu });
-    }
-    for (var mo = 0; mo < monsters.length; mo++) {
-      var mn = monsters[mo];
-      drawables.push({ d: mn.fx + mn.fy + 0.004, k: 4, o: mn });
-    }
-    drawables.push({ d: player.fx + player.fy + 0.005, k: 5 });
-
-    drawables.sort(function (a, b) { return a.d - b.d || a.k - b.k; });
-
-    for (var di = 0; di < drawables.length; di++) {
-      var it = drawables[di];
-      if (it.k === 0) drawWallBlock(it.wx, it.wy);
-      else if (it.k === 1) drawProp(it.o);
-      else if (it.k === 2) drawChest(it.o);
-      else if (it.k === 3) drawPickup(it.o);
-      else if (it.k === 4) drawMonsterSprite(it.o);
-      else drawPlayerSprite();
-    }
-
-    // the player must never vanish behind a wall block
-    var hiddenBy = isWall(player.cx + 1, player.cy) || isWall(player.cx, player.cy + 1);
-    if (hiddenBy) {
-      ctx.save();
-      ctx.globalAlpha = 0.85;
-      drawPlayerSprite();
-      ctx.restore();
-    }
-
-    drawSparks();
-    drawWatchers();
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (!DEBUG_LIGHT) {
-      drawLighting();
-      drawGlows();
-      drawVignette();
+      if (!target) continue;
+      if (target.state === 'dead') continue;
+      target.rx = sm.x; target.ry = sm.y;
+      target.state = sm.s;
+      target.hp = sm.h;
+      if (sm.d) target.dir = sm.d;
+      target.netTarget = true;
     }
   }
 
-  // ---------------------------------------------------------- lighting
-  function drawLighting() {
-    var vs = viewSize();
-    var z = view.zoom;
-    var t = performance.now() * 0.001;
-    flicker = 1 + Math.sin(t * 8.7) * 0.028 + Math.sin(t * 15.3) * 0.018 + Math.sin(t * 2.9) * 0.022;
-
-    var lw = lightCanvas.width, lh = lightCanvas.height;
-    var sc = lw / vs.w;
-    lctx.setTransform(1, 0, 0, 1, 0, 0);
-    lctx.globalCompositeOperation = 'source-over';
-    lctx.fillStyle = '#232833';
-    lctx.fillRect(0, 0, lw, lh);
-
-    var pw = clamp(S.battery / 100, 0, 1);
-    var px = (vs.w / 2 + 0) * sc;
-    var py = (vs.h / 2 - 6 * z) * sc;
-    var R = (3.9 + pw * 2.9) * HW * z * flicker * sc;
-    var base = DIR_ANG[player.dir];
-    var cone = 0.46 + (1 - pw) * 0.1;
-
-    lctx.globalCompositeOperation = 'lighter';
-
-    // main flashlight cone with soft edges (two passes)
-    function conePass(spread, radius, alpha, c0, c1, c2) {
-      var g = lctx.createRadialGradient(px, py, radius * 0.03, px, py, radius);
-      g.addColorStop(0, c0);
-      g.addColorStop(0.45, c1);
-      g.addColorStop(1, c2);
-      lctx.beginPath();
-      lctx.moveTo(px, py);
-      lctx.arc(px, py, radius, base - spread, base + spread);
-      lctx.closePath();
-      lctx.fillStyle = g;
-      lctx.fill();
-    }
-    var a = 0.72 + pw * 0.30;
-    // wide soft halo around the beam
-    conePass(cone * 2.15, R * 1.30, a, 'rgba(255,206,138,' + (0.20 * a) + ')', 'rgba(214,138,64,0.09)', 'rgba(90,44,14,0)');
-    // main beam
-    conePass(cone * 1.25, R * 1.02, a, 'rgba(255,232,186,' + (0.62 * a) + ')', 'rgba(248,176,94,' + (0.34 * a) + ')', 'rgba(120,56,16,0)');
-    // hot core
-    conePass(cone * 0.62, R * 0.70, a, 'rgba(255,252,238,' + (1.0 * a) + ')', 'rgba(255,220,152,' + (0.62 * a) + ')', 'rgba(160,78,22,0)');
-
-    // headlamp bubble
-    var ambR = HW * (1.7 + pw * 1.15) * z * flicker * sc;
-    var amb = lctx.createRadialGradient(px, py, 0, px, py, ambR);
-    amb.addColorStop(0, 'rgba(255,216,164,' + (0.60 + pw * 0.28) + ')');
-    amb.addColorStop(0.55, 'rgba(212,144,82,0.18)');
-    amb.addColorStop(1, 'rgba(90,50,20,0)');
-    lctx.fillStyle = amb;
-    lctx.beginPath();
-    lctx.arc(px, py, ambR, 0, Math.PI * 2);
-    lctx.fill();
-
-    // light on the exit gate
-    var gx = (isoX(maze.exit.x, maze.exit.y) - cam.x) * z + vs.w / 2;
-    var gy = (isoY(maze.exit.x, maze.exit.y) - cam.y) * z + vs.h / 2;
-    var gr = HW * (S.hasKey ? 2.5 : 1.35) * z * sc;
-    var gg = lctx.createRadialGradient(gx * sc, gy * sc, 0, gx * sc, gy * sc, gr);
-    gg.addColorStop(0, 'rgba(255,198,110,' + (S.hasKey ? 0.62 : 0.26) + ')');
-    gg.addColorStop(1, 'rgba(255,150,60,0)');
-    lctx.fillStyle = gg;
-    lctx.beginPath();
-    lctx.arc(gx * sc, gy * sc, gr, 0, Math.PI * 2);
-    lctx.fill();
-
-    // braziers
-    for (var i = 0; i < props.length; i++) {
-      var pr = props[i];
-      if (!pr.burn) continue;
-      var bx = (isoX(pr.cx, pr.cy) - cam.x) * z + vs.w / 2;
-      var by = (isoY(pr.cx, pr.cy) - cam.y) * z + vs.h / 2 - 22 * z;
-      var br = HW * 1.85 * z * sc * (0.94 + Math.sin(t * 5.4 + pr.cx * 2.1) * 0.07);
-      var bg = lctx.createRadialGradient(bx * sc, by * sc, 0, bx * sc, by * sc, br);
-      bg.addColorStop(0, 'rgba(255,178,86,0.44)');
-      bg.addColorStop(0.5, 'rgba(255,132,40,0.16)');
-      bg.addColorStop(1, 'rgba(255,110,20,0)');
-      lctx.fillStyle = bg;
-      lctx.beginPath();
-      lctx.arc(bx * sc, by * sc, br, 0, Math.PI * 2);
-      lctx.fill();
-    }
-
-    // gentle edge falloff so the far dungeon sinks into the dark
-    var fall = lctx.createRadialGradient(px, py, R * 0.75, px, py, R * 1.85);
-    fall.addColorStop(0, 'rgba(0,0,0,0)');
-    fall.addColorStop(1, 'rgba(0,0,0,0.55)');
-    lctx.globalCompositeOperation = 'multiply';
-    lctx.fillStyle = fall;
-    lctx.fillRect(0, 0, lw, lh);
-
-    // apply as multiply mask
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
-    ctx.restore();
-  }
-
-  function drawGlows() {
-    var vs = viewSize();
-    var z = view.zoom;
-    var t = performance.now() * 0.001;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'lighter';
-
-    // monster eyes burn through the dark
+  function broadcastSnapshot() {
+    if (!NET || !NET.isOnline() || !NET.isHost()) return;
+    var out = [];
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
-      if (m.state === 'dead') continue;
-      var mx = (isoX(m.fx, m.fy) - cam.x) * z + vs.w / 2;
-      var my = (isoY(m.fx, m.fy) - cam.y) * z + vs.h / 2 - 34 * z;
-      var pul = 0.6 + 0.4 * Math.sin(t * (m.state === 'hunt' ? 8 : 4.2) + i * 1.7);
-      var r = 26 * z * (m.state === 'hunt' ? 1.35 : 1);
-      var g = ctx.createRadialGradient(mx, my, 0, mx, my, r);
-      var inten = m.state === 'hunt' ? 0.55 : 0.34;
-      g.addColorStop(0, 'rgba(255,' + (m.state === 'dash' || m.state === 'windup' ? '210,120' : '92,40') + ',' + (inten * pul) + ')');
-      g.addColorStop(0.4, 'rgba(255,44,16,' + (inten * pul * 0.5) + ')');
-      g.addColorStop(1, 'rgba(255,30,10,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(mx, my, r, 0, Math.PI * 2);
-      ctx.fill();
+      out.push({ u: m.uid, x: Math.round(m.cx * 100) / 100, y: Math.round(m.cy * 100) / 100, s: m.state, h: m.hp, d: m.dir });
     }
-
-    // flashlight lens flare at the player
-    if (S.battery > 0.6) {
-      var fv = DIRV[player.dir];
-      var lx = (isoX(player.fx, player.fy) + fv.x * 30 - cam.x) * z + vs.w / 2;
-      var ly = (isoY(player.fx, player.fy) + fv.y * 15 - 30 - cam.y) * z + vs.h / 2;
-      var fr = 22 * z * flicker;
-      var pg = ctx.createRadialGradient(lx, ly, 0, lx, ly, fr);
-      pg.addColorStop(0, 'rgba(255,248,220,0.8)');
-      pg.addColorStop(0.35, 'rgba(255,206,124,0.28)');
-      pg.addColorStop(1, 'rgba(255,160,60,0)');
-      ctx.fillStyle = pg;
-      ctx.beginPath();
-      ctx.arc(lx, ly, fr, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // dust motes in the beam
-    for (var d = 0; d < dust.length; d++) {
-      var p = dust[d];
-      var dx = (isoX(p.gx, p.gy) - cam.x) * z + vs.w / 2;
-      var dy = (isoY(p.gx, p.gy) - cam.y) * z + vs.h / 2 - p.z * z - Math.sin(t * 0.7 + p.ph) * 14 * z;
-      var dd = Math.hypot(dx - vs.w / 2, dy - vs.h / 2);
-      if (dd > HW * 4.4 * z) continue;
-      var dg = ctx.createRadialGradient(dx, dy, 0, dx, dy, 5 * z);
-      dg.addColorStop(0, 'rgba(255,226,178,' + (p.a * 0.55) + ')');
-      dg.addColorStop(1, 'rgba(255,200,140,0)');
-      ctx.fillStyle = dg;
-      ctx.fillRect(dx - 6 * z, dy - 6 * z, 12 * z, 12 * z);
-    }
-
-    if (flash > 0) {
-      ctx.fillStyle = 'rgba(190,30,20,' + (flash * 0.4) + ')';
-      ctx.fillRect(0, 0, vs.w, vs.h);
-    }
-    ctx.restore();
+    NET.sendSnap({ m: out, lv: S.level });
   }
 
-  function drawVignette() {
-    var vs = viewSize();
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    var g = ctx.createRadialGradient(vs.w / 2, vs.h / 2, Math.min(vs.w, vs.h) * 0.26,
-      vs.w / 2, vs.h / 2, Math.max(vs.w, vs.h) * 0.78);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.55, 'rgba(0,0,0,0.26)');
-    g.addColorStop(1, 'rgba(0,0,0,0.88)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, vs.w, vs.h);
-    ctx.restore();
-  }
-
-  // ---------------------------------------------------------- loop
-  function frame(ts) {
-    var dt = lastTs ? Math.min(ts - lastTs, 60) : 16;
-    lastTs = ts;
-
-    if (S.mode === 'playing') {
-      S.time += dt;
-      S.totalTime += dt;
-      if (invuln > 0) invuln -= dt / 1000;
-      if (shake > 0) shake = Math.max(0, shake - dt * 0.06);
-      if (flash > 0) flash = Math.max(0, flash - dt * 0.0024);
-
-      var drain = player.moving ? 0.055 : 0.028;
-      S.battery = Math.max(0, S.battery - dt * drain * 0.05);
-      if (S.battery <= 0.05 && !noise.dead) { noise.dead = true; flashPrompt('Batareya bitdi — qaranlıq!', 1800); }
-      if (S.battery > 1) noise.dead = false;
-
-      for (var t = 0; t < traps.length; t++) {
-        var tr = traps[t];
-        if (tr.cool > 0) tr.cool -= dt / 1000;
-        // spikes stay up while armed and for a moment before retracting
-        if (tr.cool > 0.55) tr.warn = clamp((tr.cool - 0.55) / 0.9, 0, 1);
-        else tr.warn = Math.max(0, tr.warn - dt / 600);
+  function updateRemotes(dt) {
+    for (var id in remotes) {
+      if (!Object.prototype.hasOwnProperty.call(remotes, id)) continue;
+      var r = remotes[id];
+      if (r.moving) {
+        r.t += dt;
+        var p = clamp(r.t / r.stepMs, 0, 1);
+        r.fx = lerp(r.ax, r.cx, ease(p));
+        r.fy = lerp(r.ay, r.cy, ease(p));
+        r.anim += dt;
+        r.frame = 1 + (Math.floor(r.anim / 100) % 3);
+        if (p >= 1) { r.moving = false; r.fx = r.cx; r.fy = r.cy; r.frame = 0; }
+      } else {
+        r.anim = 0;
+        r.frame = 0;
       }
-      for (var c = 0; c < chests.length; c++) {
-        if (chests[c].open) chests[c].openT += dt;
+      // drop allies that went silent for a long time
+      if (r.lastAt && performance.now() - r.lastAt > 20000) {
+        addFeed(r.name + ' əlaqəni itirdi', 'leave');
+        delete remotes[id];
       }
-
-      updatePlayer(dt);
-      updateMonsters(dt);
-      checkMonsters();
-      updateCamera(dt);
-      updateCompass();
-      updateBatt();
-      elTime.textContent = fmtTime(S.time);
-    }
-
-    if (S.mode !== "menu" && S.mode !== "loading") render();
-    requestAnimationFrame(frame);
-  }
-
-  // ---------------------------------------------------------- hud
-  function updateHud() {
-    if (!IMG.ui) return;
-    updateHearts();
-    updateBatt();
-    updateKeySlot();
-    updateCoins();
-  }
-
-  function updateHearts() {
-    var w = elHearts.width, h = elHearts.height;
-    heartsCtx.clearRect(0, 0, w, h);
-    var n = S.maxHp, gap = 4;
-    var size = Math.min(h, (w - gap * (n - 1)) / n);
-    for (var i = 0; i < n; i++) {
-      uiBlit(heartsCtx, IMG.ui, i < S.hp ? U.heartFull : U.heartEmpty,
-        i * (size + gap), (h - size) / 2, size, size);
     }
   }
 
-  function updateBatt() {
-    var w = elBatt.width, h = elBatt.height;
-    battCtx.clearRect(0, 0, w, h);
-    var b = S.battery;
-    var pos = b > 60 ? U.battFull : (b > 28 ? U.battMid : (b > 0.5 ? U.battLow : U.battDead));
-    uiBlit(battCtx, IMG.ui, pos, 0, 0, w, h);
-    elBatt.parentNode.setAttribute('aria-label', 'Batareya ' + Math.round(b) + '%');
+  function updateMonsterNetwork(dt) {
+    if (!NET || !NET.isOnline()) return;
+    if (NET.isHost()) {
+      netSnapT += dt;
+      if (netSnapT > 110) { netSnapT = 0; broadcastSnapshot(); }
+    }
   }
 
-  function updateKeySlot() {
-    var w = elKeySlot.width, h = elKeySlot.height;
-    keyCtx.clearRect(0, 0, w, h);
-    uiBlit(keyCtx, IMG.ui, U.slot, 0, 0, w, h);
-    keyCtx.globalAlpha = S.hasKey ? 1 : 0.26;
-    uiBlit(keyCtx, IMG.ui, U.keyIcon, w * 0.12, h * 0.12, w * 0.76, h * 0.76);
-    keyCtx.globalAlpha = 1;
-    elKeySlot.parentNode.classList.toggle('has', S.hasKey);
+  // Non-authority clients keep beasts alive visually but never step them:
+  // positions come only from the host's snapshots.
+  function updateClientMonsterAnim(dt) {
+    for (var i = 0; i < monsters.length; i++) {
+      var m = monsters[i];
+      m.anim += dt * 0.005;
+      if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt * 0.005);
+      if (m.state === 'dead') { m.deadT += dt; continue; }
+      if (m.rx === undefined) continue;
+      var k = 1 - Math.pow(0.0006, dt / 1000);
+      m.fx = lerp(m.fx, m.rx, k);
+      m.fy = lerp(m.fy, m.ry, k);
+      m.cx = Math.round(m.fx);
+      m.cy = Math.round(m.fy);
+    }
   }
 
-  function updateCoins() {
-    var w = elCoins.width, h = elCoins.height;
-    coinsCtx.clearRect(0, 0, w, h);
-    uiBlit(coinsCtx, IMG.ui, U.coin, 0, 0, h, h);
-    coinsCtx.fillStyle = '#ffd98a';
-    coinsCtx.font = 'bold 15px system-ui, sans-serif';
-    coinsCtx.textBaseline = 'middle';
-    coinsCtx.fillText(String(S.coins), h + 6, h / 2 + 1);
-  }
-
-  function flashPrompt(text, ms) {
-    elPrompt.textContent = text;
-    elPrompt.classList.add('show');
-    elPrompt.dataset.temp = '1';
-    clearTimeout(flashPrompt._t);
-    flashPrompt._t = setTimeout(function () {
-      delete elPrompt.dataset.temp;
-      updatePrompt();
-    }, ms);
-  }
-
-  function updateCompass() {
-    if (!S.hasKey || !maze) { elCompass.classList.add('hidden'); return; }
-    elCompass.classList.remove('hidden');
-    var dx = isoX(maze.exit.x, maze.exit.y) - isoX(player.fx, player.fy);
-    var dy = isoY(maze.exit.x, maze.exit.y) - isoY(player.fx, player.fy);
-    var ang = Math.atan2(dy, dx) * 180 / Math.PI + 90;
-    elCompassArrow.style.transform = 'rotate(' + ang + 'deg)';
+  function netTick(dt) {
+    if (!NET || !NET.isOnline() || !player) return;
+    netPosT += dt;
+    var now = performance.now();
+    var moved = lastBroadcast.x !== player.cx || lastBroadcast.y !== player.cy || lastBroadcast.d !== player.dir || lastBroadcast.m !== INV.idx;
+    if (netPosT >= 95 && (moved || netDirty)) {
+      netPosT = 0;
+      netDirty = false;
+      lastBroadcast = { x: player.cx, y: player.cy, d: player.dir, m: INV.idx };
+      NET.sendPos({
+        i: NET.selfId, x: player.cx, y: player.cy, d: player.dir,
+        m: INV.idx, h: S.hp, ms: MOVE_MS,
+        n: NET.name, c: NET.selfColor()
+      });
+    }
+    if (now - netSlide > 2000) { netSlide = now; }
   }
 
   // ---------------------------------------------------------- audio
@@ -1985,7 +2838,7 @@
   function tone(f0, f1, dur, type, gain, delay) {
     var ac = audioCtx();
     if (!ac) return;
-    if (ac.state === 'suspended') { ac.resume(); }
+    if (ac.state === 'suspended') ac.resume();
     var now = ac.currentTime + (delay || 0);
     var o = ac.createOscillator(), g = ac.createGain();
     o.type = type;
@@ -1998,70 +2851,318 @@
     o.start(now);
     o.stop(now + dur + 0.03);
   }
+  function noiseBurst(dur, gain, filterHz) {
+    var ac = audioCtx();
+    if (!ac) return;
+    var len = Math.floor(ac.sampleRate * dur);
+    var buf = ac.createBuffer(1, len, ac.sampleRate);
+    var data = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    var src = ac.createBufferSource();
+    src.buffer = buf;
+    var bp = ac.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.value = filterHz || 1200;
+    var g = ac.createGain();
+    g.gain.value = gain;
+    src.connect(bp); bp.connect(g); g.connect(ac.destination);
+    src.start();
+  }
   function sfx(kind) {
     if (!S.soundOn) return;
-    if (kind === 'key') { tone(660, 990, 0.16, 'triangle', 0.15); tone(990, 1320, 0.26, 'triangle', 0.11, 0.11); }
-    else if (kind === 'pickup') { tone(720, 1180, 0.16, 'sine', 0.12); }
-    else if (kind === 'coin') { tone(1180, 1560, 0.09, 'square', 0.055); tone(1560, 1980, 0.1, 'square', 0.045, 0.06); }
-    else if (kind === 'heal') { tone(520, 880, 0.28, 'sine', 0.11); }
-    else if (kind === 'hurt') { tone(240, 70, 0.32, 'sawtooth', 0.12); }
-    else if (kind === 'spike') { tone(320, 90, 0.18, 'square', 0.085); }
-    else if (kind === 'clear') { tone(420, 660, 0.2, 'triangle', 0.12); tone(660, 990, 0.3, 'triangle', 0.1, 0.14); tone(880, 1320, 0.36, 'triangle', 0.085, 0.28); }
-    else if (kind === 'locked') { tone(150, 110, 0.18, 'square', 0.085); }
-    else if (kind === 'bump') { tone(88, 58, 0.07, 'sine', 0.045); }
-    else if (kind === 'open') { tone(180, 300, 0.22, 'sawtooth', 0.065); }
-    else if (kind === 'growl') { tone(120, 62, 0.42, 'sawtooth', 0.075); }
-    else if (kind === 'dash') { tone(420, 120, 0.22, 'sawtooth', 0.07); }
+    switch (kind) {
+      case 'key': tone(660, 990, 0.16, 'triangle', 0.15); tone(990, 1320, 0.26, 'triangle', 0.11, 0.11); break;
+      case 'pickup': tone(720, 1180, 0.16, 'sine', 0.12); break;
+      case 'coin': tone(1180, 1560, 0.09, 'square', 0.05); tone(1560, 1980, 0.1, 'square', 0.04, 0.06); break;
+      case 'heal': tone(520, 880, 0.28, 'sine', 0.11); break;
+      case 'hurt': tone(240, 70, 0.32, 'sawtooth', 0.12); break;
+      case 'spike': tone(320, 90, 0.18, 'square', 0.085); break;
+      case 'clear': tone(420, 660, 0.2, 'triangle', 0.12); tone(660, 990, 0.3, 'triangle', 0.1, 0.14); tone(880, 1320, 0.36, 'triangle', 0.085, 0.28); break;
+      case 'locked': tone(150, 110, 0.18, 'square', 0.085); break;
+      case 'bump': tone(88, 58, 0.07, 'sine', 0.04); break;
+      case 'open': tone(180, 300, 0.22, 'sawtooth', 0.06); break;
+      case 'growl': tone(120, 62, 0.42, 'sawtooth', 0.07); break;
+      case 'dash': tone(420, 120, 0.22, 'sawtooth', 0.065); break;
+      case 'swing': noiseBurst(0.14, 0.05, 900); break;
+      case 'hit': noiseBurst(0.13, 0.09, 500); tone(180, 70, 0.14, 'square', 0.06); break;
+      case 'shot': noiseBurst(0.16, 0.1, 2600); tone(420, 90, 0.15, 'sawtooth', 0.07); break;
+      case 'shotgun': noiseBurst(0.28, 0.14, 1800); tone(220, 60, 0.28, 'sawtooth', 0.09); break;
+      case 'flare': noiseBurst(0.2, 0.07, 3000); tone(900, 1400, 0.2, 'sine', 0.06); break;
+      case 'boom': noiseBurst(0.42, 0.16, 700); tone(150, 40, 0.4, 'sawtooth', 0.1); break;
+      case 'kill': tone(300, 80, 0.3, 'triangle', 0.09); break;
+      default: noiseBurst(0.1, 0.04, 800);
+    }
   }
   function toggleSound() {
     S.soundOn = !S.soundOn;
-    document.getElementById('btn-sound').classList.toggle('off', !S.soundOn);
+    var b = document.getElementById('btn-sound');
+    if (b) b.classList.toggle('off', !S.soundOn);
     if (S.soundOn) sfx('pickup');
+  }
+
+  // ---------------------------------------------------------- HUD
+  function uiBlit(c, img, pos, dx, dy, w, h) {
+    if (!img || !pos) return;
+    c.drawImage(img, pos[0] * UI_SRC, pos[1] * UI_SRC, UI_SRC, UI_SRC, dx, dy, w, h);
+  }
+  function wBlit(c, img, pos, dx, dy, w, h) {
+    if (!img || !pos) return;
+    c.drawImage(img, pos[0] * SRC, pos[1] * SRC, SRC, SRC, dx, dy, w, h);
+  }
+
+  function updateHud() {
+    updateHearts();
+    updateBatt();
+    updateKeySlot();
+    updateCoins();
+    updateWeaponBar();
+    updateParty();
+  }
+
+  function updateHearts() {
+    if (!IMG.ui) return;
+    var w = elHearts.width, h = elHearts.height;
+    heartsCtx.clearRect(0, 0, w, h);
+    var n = S.maxHp, gap = 3;
+    var size = Math.min(h, (w - gap * (n - 1)) / n);
+    for (var i = 0; i < n; i++) {
+      uiBlit(heartsCtx, IMG.ui, i < S.hp ? U.heartFull : U.heartEmpty,
+        i * (size + gap), (h - size) / 2, size, size);
+    }
+  }
+
+  function updateBatt() {
+    if (!IMG.ui) return;
+    var w = elBatt.width, h = elBatt.height;
+    battCtx.clearRect(0, 0, w, h);
+    var b = S.battery;
+    var pos = b > 60 ? U.battFull : (b > 28 ? U.battMid : (b > 0.5 ? U.battLow : U.battDead));
+    uiBlit(battCtx, IMG.ui, pos, 0, 0, w, h);
+    if (elBatt.parentNode) elBatt.parentNode.setAttribute('aria-label', 'Batareya ' + Math.round(b) + '%');
+  }
+
+  function updateKeySlot() {
+    if (!IMG.ui) return;
+    var w = elKeySlot.width, h = elKeySlot.height;
+    keyCtx.clearRect(0, 0, w, h);
+    uiBlit(keyCtx, IMG.ui, U.slot, 0, 0, w, h);
+    keyCtx.globalAlpha = S.hasKey ? 1 : 0.24;
+    uiBlit(keyCtx, IMG.ui, U.keyIcon, w * 0.12, h * 0.12, w * 0.76, h * 0.76);
+    keyCtx.globalAlpha = 1;
+    if (elKeySlot.parentNode) elKeySlot.parentNode.classList.toggle('has', S.hasKey);
+  }
+
+  function updateCoins() {
+    if (!IMG.ui) return;
+    var w = elCoins.width, h = elCoins.height;
+    coinsCtx.clearRect(0, 0, w, h);
+    uiBlit(coinsCtx, IMG.ui, U.coin, 0, 0, h, h);
+    coinsCtx.fillStyle = '#ffd98a';
+    coinsCtx.font = 'bold 15px system-ui, sans-serif';
+    coinsCtx.textBaseline = 'middle';
+    coinsCtx.fillText(String(S.coins), h + 6, h / 2 + 1);
+  }
+
+  function updateWeaponBar() {
+    if (!elWeaponBar) return;
+    elWeaponBar.innerHTML = '';
+    for (var i = 0; i < INV.weapons.length; i++) {
+      var key = INV.weapons[i];
+      var w = WEAPONS[key];
+      if (!w) continue;
+      var slot = document.createElement('button');
+      slot.className = 'wslot' + (i === INV.idx ? ' active' : '');
+      slot.setAttribute('type', 'button');
+      slot.setAttribute('aria-label', w.name);
+      slot.innerHTML = '<canvas width="44" height="44"></canvas>' +
+        '<span class="wnum">' + (i + 1) + '</span>' +
+        (w.ammo ? '<span class="wammo">' + (INV.ammo[w.ammo] || 0) + '</span>' : '');
+      var c = slot.querySelector('canvas');
+      var cc = c.getContext('2d');
+      cc.imageSmoothingEnabled = true;
+      wBlit(cc, IMG.weapons, W[w.spr], 0, 0, 44, 44);
+      (function (idx) {
+        slot.addEventListener('click', function (e) { e.preventDefault(); selectWeapon(idx); });
+      })(i);
+      elWeaponBar.appendChild(slot);
+    }
+    // empty slots keep the bar from jumping around
+    for (var e = INV.weapons.length; e < 3; e++) {
+      var empty = document.createElement('div');
+      empty.className = 'wslot empty';
+      elWeaponBar.appendChild(empty);
+    }
+    if (elAmmo) {
+      var cw = curWeapon();
+      elAmmo.innerHTML = cw.ammo
+        ? '<b>' + (INV.ammo[cw.ammo] || 0) + '</b> ' + AMMO_NAME[cw.ammo]
+        : '<b>∞</b> yaxın döyüş';
+    }
+  }
+
+  function updateParty() {
+    if (!elParty || !elPartyList) return;
+    var peers = NET ? NET.peerList() : [];
+    if (!NET || !NET.isOnline()) {
+      elParty.classList.add('hidden');
+      return;
+    }
+    elParty.classList.remove('hidden');
+    var html = '';
+    // self
+    html += '<div class="prow self"><i style="background:' + (NET.selfColor()) + '"></i>' +
+      '<span class="pname">' + esc(NET.name) + '</span><span class="php">' + S.hp + '♥</span></div>';
+    for (var i = 0; i < peers.length; i++) {
+      var p = peers[i];
+      html += '<div class="prow"><i style="background:' + esc(p.color) + '"></i>' +
+        '<span class="pname">' + esc(p.name) + '</span><span class="php">' + (p.hp || 0) + '♥</span></div>';
+    }
+    elPartyList.innerHTML = html;
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function flashPrompt(text, ms) {
+    if (!elPrompt) return;
+    elPrompt.textContent = text;
+    elPrompt.classList.add('show');
+    elPrompt.dataset.temp = '1';
+    clearTimeout(flashPrompt._t);
+    flashPrompt._t = setTimeout(function () {
+      delete elPrompt.dataset.temp;
+      updatePrompt();
+    }, ms || 1200);
+  }
+
+  function updateCompass() {
+    if (!elCompass) return;
+    if (!S.hasKey || !maze || !player) { elCompass.classList.add('hidden'); return; }
+    elCompass.classList.remove('hidden');
+    var dx = isoX(maze.exit.x, maze.exit.y) - isoX(player.fx, player.fy);
+    var dy = isoY(maze.exit.x, maze.exit.y) - isoY(player.fx, player.fy);
+    var ang = Math.atan2(dy, dx) * 180 / Math.PI + 90;
+    elCompassArrow.style.transform = 'rotate(' + ang + 'deg)';
+    var d = Math.round(Math.sqrt(dx * dx + dy * dy) / HW);
+    elCompass.title = 'Çıxış ~' + d + ' addım';
   }
 
   // ---------------------------------------------------------- flow
   function showScreen(name) {
     Object.keys(screens).forEach(function (k) {
-      screens[k].classList.toggle('hidden', k !== name);
+      if (screens[k]) screens[k].classList.toggle('hidden', k !== name);
     });
   }
 
-  function startGame() {
+  function startGame(opts) {
+    opts = opts || {};
     audioCtx();
     S.hp = S.maxHp;
     S.battery = 100;
     S.coins = 0;
+    S.kills = 0;
+    S.score = 0;
     S.totalTime = 0;
-    S.run++;
-    nextMaze = buildLevel(2);
+    S.seed = opts.seed != null ? opts.seed : roomSeed();
+    INV.weapons = [STARTER];
+    INV.idx = 0;
+    INV.ammo = { bolt: 0, bullet: 0, shell: 0, flare: 0, molotov: 0 };
+    shootCd = 0; fireHeld = false;
+    projectiles = []; particles = []; floats = [];
     startLevel(1, false);
     S.mode = 'playing';
     held = null; keys = {};
-    elHud.classList.add('visible');
-    elTouch.classList.remove('hidden');
+    if (elHud) elHud.classList.add('visible');
+    if (elTouch) elTouch.classList.remove('hidden');
     showScreen(null);
     snapCamera();
     updatePrompt();
+    markExplored(player.cx, player.cy, 4);
     sfx('clear');
+    netPresence();
+    netDirty = true;
+  }
+
+  function startLevel(lv, keepStats) {
+    S.level = lv;
+    var seed = (S.seed + lv * 977) >>> 0;
+    maze = buildLevel(lv, seed);
+    S.hasKey = false;
+    S.time = 0;
+    invuln = 1.1;
+    if (!keepStats) { S.battery = 100; }
+    S.battery = Math.max(S.battery, 55);
+    populate(lv);
+    player = {
+      cx: maze.start.x, cy: maze.start.y,
+      fx: maze.start.x, fy: maze.start.y,
+      ax: maze.start.x, ay: maze.start.y,
+      dir: 'down', moving: false, t: 0,
+      frame: 0, anim: 0, bump: 0, stepMs: MOVE_MS, invuln: 0
+    };
+    for (var i = 0; i < monsters.length; i++) seedPatrol(monsters[i]);
+    if (elLevel) elLevel.textContent = String(S.level);
+    if (elTime) elTime.textContent = '0:00';
+    netSnapT = 0;
+    updateHud();
+    snapCamera();
+    makeDust();
+    markExplored(player.cx, player.cy, 4);
+    // every client needs every ally to exist in the new maze
+    for (var id in remotes) {
+      if (!Object.prototype.hasOwnProperty.call(remotes, id)) continue;
+      remotes[id].cx = maze.start.x; remotes[id].cy = maze.start.y;
+      remotes[id].fx = maze.start.x; remotes[id].fy = maze.start.y;
+      remotes[id].moving = false;
+    }
+    lastBroadcast = { x: -1, y: -1, d: '', m: -1 };
+  }
+
+  function makeDust() {
+    dust = [];
+    var cols = maze ? maze.cols : 12, rows = maze ? maze.rows : 12;
+    for (var i = 0; i < 40; i++) {
+      dust.push({
+        gx: rf() * cols, gy: rf() * rows,
+        z: rf() * 56, sp: 4 + rf() * 10,
+        ph: rf() * 6.28, a: 0.10 + rf() * 0.24
+      });
+    }
+    embers = [];
+    for (var e = 0; e < 18; e++) {
+      embers.push({
+        gx: rf() * cols, gy: rf() * rows,
+        z: rf() * 40, life: rf(), sp: 0.3 + rf() * 0.6
+      });
+    }
   }
 
   function pauseGame() {
     if (S.mode !== 'playing') return;
     S.mode = 'paused';
-    document.getElementById('pause-level').textContent = String(S.level);
-    document.getElementById('pause-time').textContent = fmtTime(S.time);
-    document.getElementById('pause-hp').textContent = String(S.hp);
-    document.getElementById('pause-batt').textContent = Math.round(S.battery) + '%';
+    setText('pause-level', S.level);
+    setText('pause-time', fmtTime(S.time));
+    setText('pause-hp', S.hp);
+    setText('pause-batt', Math.round(S.battery) + '%');
     showScreen('pause');
-    elHud.classList.remove('visible');
-    elPrompt.classList.remove('show');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
+  }
+
+  function setText(id, v) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = String(v);
   }
 
   function resumeGame() {
     if (S.mode !== 'paused') return;
     S.mode = 'playing';
     showScreen(null);
-    elHud.classList.add('visible');
+    if (elHud) elHud.classList.add('visible');
   }
 
   function restartLevel() {
@@ -2070,49 +3171,59 @@
     startLevel(S.level, true);
     S.mode = 'playing';
     held = null; keys = {};
+    fireHeld = false;
     showScreen(null);
-    elHud.classList.add('visible');
+    if (elHud) elHud.classList.add('visible');
     updatePrompt();
+    netEvent({ t: 'level', lv: S.level });
   }
 
   function levelClear() {
     S.mode = 'clear';
     sfx('clear');
-    document.getElementById('clear-level').textContent = String(S.level);
-    document.getElementById('clear-time').textContent = fmtTime(S.time);
-    document.getElementById('clear-hp').textContent = String(S.hp);
-    document.getElementById('clear-coins').textContent = String(S.coins);
+    setText('clear-level', S.level);
+    setText('clear-time', fmtTime(S.time));
+    setText('clear-hp', S.hp);
+    setText('clear-coins', S.coins);
     showScreen('clear');
-    elHud.classList.remove('visible');
-    elPrompt.classList.remove('show');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
+    addFeed('Mərhələ ' + S.level + ' tamamlandı', 'level');
   }
 
   function nextLevel() {
+    S.score += 100;
     startLevel(S.level + 1, true);
     S.mode = 'playing';
     held = null; keys = {};
+    fireHeld = false;
     showScreen(null);
-    elHud.classList.add('visible');
+    if (elHud) elHud.classList.add('visible');
     updatePrompt();
+    netEvent({ t: 'level', lv: S.level });
   }
 
   function gameOver() {
     S.mode = 'over';
-    document.getElementById('over-level').textContent = String(S.level);
-    document.getElementById('over-time').textContent = fmtTime(S.totalTime);
-    document.getElementById('over-coins').textContent = String(S.coins);
+    setText('over-level', S.level);
+    setText('over-time', fmtTime(S.totalTime));
+    setText('over-coins', S.coins);
     showScreen('over');
-    elHud.classList.remove('visible');
-    elPrompt.classList.remove('show');
+    if (elHud) elHud.classList.remove('visible');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
     sfx('hurt');
+    netEvent({ t: 'down' });
   }
 
   function toMenu() {
     S.mode = 'menu';
     showScreen('start');
-    elHud.classList.remove('visible');
-    elTouch.classList.add('hidden');
-    elPrompt.classList.remove('show');
+    if (elHud) elHud.classList.remove('visible');
+    if (elTouch) elTouch.classList.add('hidden');
+    if (elPrompt) elPrompt.classList.remove('show');
+    fireHeld = false;
   }
 
   // ---------------------------------------------------------- touch
@@ -2123,6 +3234,8 @@
     var dir = b.getAttribute('data-dir');
     if (S.mode !== 'playing') return;
     if (dir === 'act') { interact(); return; }
+    if (dir === 'fire') { fireHeld = true; doAttack(); return; }
+    if (dir === 'swap') { cycleWeapon(); return; }
     keys[dir] = true;
     held = dir;
     repeatT = 0;
@@ -2132,45 +3245,290 @@
     var b = e.target.closest('[data-dir]');
     if (!b) return;
     var dir = b.getAttribute('data-dir');
-    if (dir && dir !== 'act') {
+    if (dir === 'fire') { fireHeld = false; return; }
+    if (dir && dir !== 'act' && dir !== 'swap') {
       keys[dir] = false;
       if (held === dir) held = null;
     }
   }
 
-  // ---------------------------------------------------------- wiring
-  document.getElementById('btn-start').addEventListener('click', startGame);
-  document.getElementById('btn-pause').addEventListener('click', function () {
-    if (S.mode === 'playing') pauseGame();
-    else if (S.mode === 'paused') resumeGame();
-  });
-  document.getElementById('btn-sound').addEventListener('click', toggleSound);
-  document.getElementById('btn-resume').addEventListener('click', resumeGame);
-  document.getElementById('btn-restart').addEventListener('click', restartLevel);
-  document.getElementById('btn-quit').addEventListener('click', toMenu);
-  document.getElementById('btn-next').addEventListener('click', nextLevel);
-  document.getElementById('btn-retry').addEventListener('click', startGame);
-  document.getElementById('btn-menu').addEventListener('click', toMenu);
+  // ---------------------------------------------------------- lobby wiring
+  var LOBBY = {
+    name: '', color: '#f2c14e', code: '', mode: 'solo',
+    busy: false, err: ''
+  };
+  var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
 
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('resize', function () { resize(); });
-  window.addEventListener('blur', function () {
-    keys = {}; held = null;
-    if (S.mode === 'playing') pauseGame();
-  });
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden && S.mode === 'playing') pauseGame();
-  });
-  window.addEventListener('wheel', function (e) {
-    if (S.mode === 'playing') e.preventDefault();
-  }, { passive: false });
+  function lobbyEl(id) { return document.getElementById(id); }
 
-  elTouch.addEventListener('pointerdown', touchStart);
-  elTouch.addEventListener('pointerup', touchEnd);
-  elTouch.addEventListener('pointercancel', touchEnd);
-  elTouch.addEventListener('pointerleave', touchEnd);
-  elTouch.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  function paintLobby() {
+    var nameInput = lobbyEl('lobby-name');
+    if (nameInput && nameInput.value !== LOBBY.name) nameInput.value = LOBBY.name;
+
+    var sw = lobbyEl('lobby-swatches');
+    if (sw) {
+      sw.innerHTML = '';
+      PALETTE.forEach(function (col, i) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'swatch' + (col === LOBBY.color ? ' active' : '');
+        b.style.background = col;
+        b.setAttribute('aria-label', 'Rəng ' + (i + 1));
+        b.addEventListener('click', function () {
+          LOBBY.color = col;
+          paintLobby();
+        });
+        sw.appendChild(b);
+      });
+    }
+    setText('lobby-code', LOBBY.code || '——————');
+    var stat = lobbyEl('lobby-status');
+    if (stat) {
+      if (LOBBY.err) { stat.textContent = LOBBY.err; stat.className = 'lobby-status err'; }
+      else if (LOBBY.busy) { stat.textContent = 'Qoşulur…'; stat.className = 'lobby-status busy'; }
+      else if (LOBBY.code && NET && NET.isOnline()) {
+        var n = NET.peerCount() + 1;
+        stat.textContent = n > 1 ? (n + ' oyunçu otaqda') : 'Otaq hazırdır — kodu paylaş';
+        stat.className = 'lobby-status ok';
+      } else {
+        stat.textContent = '';
+        stat.className = 'lobby-status';
+      }
+    }
+    var list = lobbyEl('lobby-players');
+    if (list) {
+      list.innerHTML = '';
+      if (LOBBY.code && NET && NET.isOnline()) {
+        var me = document.createElement('div');
+        me.className = 'lobby-player';
+        me.innerHTML = '<i style="background:' + esc(LOBBY.color) + '"></i><b>' + esc(LOBBY.name) + '</b><span>sən</span>';
+        list.appendChild(me);
+        NET.peerList().forEach(function (p) {
+          var d = document.createElement('div');
+          d.className = 'lobby-player';
+          d.innerHTML = '<i style="background:' + esc(p.color) + '"></i><b>' + esc(p.name) + '</b><span></span>';
+          list.appendChild(d);
+        });
+      }
+    }
+    var joiner = lobbyEl('join-controls');
+    var creator = lobbyEl('create-controls');
+    if (joiner) joiner.classList.toggle('active', LOBBY.mode === 'join');
+    if (creator) creator.classList.toggle('active', LOBBY.mode === 'create');
+  }
+
+  function safeName(raw) {
+    var s = String(raw || '').replace(/[<>&"'`]/g, '').trim().slice(0, 14);
+    return s || ('Oyunçu' + (1 + Math.floor(Math.random() * 99)));
+  }
+
+  function lobbyProfile() {
+    return { name: safeName(LOBBY.name), color: LOBBY.color, hp: 3, level: 1, weapon: STARTER };
+  }
+
+  function doCreateRoom() {
+    if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
+    LOBBY.busy = true; LOBBY.err = ''; paintLobby();
+    NET.createRoom(lobbyProfile()).then(function (code) {
+      LOBBY.busy = false;
+      LOBBY.code = code;
+      LOBBY.mode = 'create';
+      if (NET.session) NET.session.seed = hashSeed(Date.now() & 0xffffff, 7);
+      paintLobby();
+      addFeed('Otaq yaradıldı: ' + code, 'join');
+      updateParty();
+    }).catch(function (e) {
+      LOBBY.busy = false;
+      LOBBY.err = (e && e.message) || 'Otaq yaradıla bilmədi';
+      LOBBY.code = '';
+      paintLobby();
+    });
+  }
+
+  function doJoinRoom() {
+    var inp = lobbyEl('lobby-code-input');
+    var code = inp ? inp.value : '';
+    if (!NET || !NET.supported) { LOBBY.err = 'Brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
+    LOBBY.busy = true; LOBBY.err = ''; paintLobby();
+    NET.joinRoom(code, lobbyProfile()).then(function (real) {
+      LOBBY.busy = false;
+      LOBBY.code = real;
+      LOBBY.mode = 'join';
+      paintLobby();
+      addFeed('Otağa qoşuldun: ' + real, 'join');
+      updateParty();
+      // ask the host for the current world state
+      setTimeout(function () { NET.requestSnapshot(); }, 400);
+    }).catch(function (e) {
+      LOBBY.busy = false;
+      LOBBY.err = (e && e.message) || 'Otağa qoşulmadı';
+      paintLobby();
+    });
+  }
+
+  function doLeaveRoom() {
+    if (NET) NET.leave();
+    LOBBY.code = '';
+    LOBBY.err = '';
+    paintLobby();
+    updateParty();
+  }
+
+  function wireLobby() {
+    var nameInput = lobbyEl('lobby-name');
+    if (nameInput) {
+      nameInput.addEventListener('input', function () {
+        LOBBY.name = nameInput.value;
+        if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name), color: LOBBY.color });
+      });
+    }
+    var tabCreate = lobbyEl('tab-create');
+    var tabJoin = lobbyEl('tab-join');
+    if (tabCreate) tabCreate.addEventListener('click', function () { LOBBY.mode = 'create'; paintLobby(); });
+    if (tabJoin) tabJoin.addEventListener('click', function () { LOBBY.mode = 'join'; paintLobby(); });
+
+    var btnCreate = lobbyEl('btn-create');
+    if (btnCreate) btnCreate.addEventListener('click', doCreateRoom);
+    var btnJoin = lobbyEl('btn-join');
+    if (btnJoin) btnJoin.addEventListener('click', doJoinRoom);
+    var btnLeave = lobbyEl('btn-leave');
+    if (btnLeave) btnLeave.addEventListener('click', doLeaveRoom);
+
+    var codeInput = lobbyEl('lobby-code-input');
+    if (codeInput) {
+      codeInput.addEventListener('input', function () {
+        var v = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+        if (codeInput.value !== v) codeInput.value = v;
+      });
+      codeInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') doJoinRoom();
+      });
+    }
+    var copyBtn = lobbyEl('btn-copy-code');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', function () {
+        if (!LOBBY.code) return;
+        var text = LOBBY.code;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            flashPrompt('Kod kopyalandı: ' + text, 1600);
+          }).catch(function () { flashPrompt('Kod: ' + text, 2600); });
+        } else {
+          flashPrompt('Kod: ' + text, 2600);
+        }
+      });
+    }
+    paintLobby();
+  }
+
+  function wireNet() {
+    if (!NET) return;
+    NET.on('status', function (s) {
+      if (elNetBadge) {
+        var label = 'Oflayn';
+        var cls = 'off';
+        if (s.status === 'online') { label = 'Onlayn'; cls = 'on'; }
+        else if (s.status === 'connecting') { label = 'Qoşulur…'; cls = 'sync'; }
+        else if (s.status === 'reconnecting') { label = 'Bərpa olunur…'; cls = 'sync'; }
+        else if (s.status === 'error') { label = 'Xəta'; cls = 'err'; }
+        elNetBadge.textContent = label;
+        elNetBadge.className = 'net-badge ' + cls;
+        elNetBadge.classList.toggle('hidden', s.status === 'offline');
+      }
+      if (s.status === 'offline' || s.status === 'error') updateParty();
+      paintLobby();
+    });
+    NET.on('roster', function (r) {
+      if (r.type === 'join' && r.player) {
+        if (maze && S.mode === 'playing') ensureRemote(r.id, r.player);
+      } else if (r.type === 'leave') {
+        if (remotes[r.id]) {
+          addFeed(remotes[r.id].name + ' ayrıldı', 'leave');
+          delete remotes[r.id];
+        }
+      } else if (r.type === 'sync') {
+        for (var id in r.players) {
+          if (!Object.prototype.hasOwnProperty.call(r.players, id)) continue;
+          if (id === NET.selfId) continue;
+          if (maze && (S.mode === 'playing' || S.mode === 'paused')) ensureRemote(id, r.players[id]);
+        }
+        updateParty();
+        paintLobby();
+      } else if (r.type === 'host') {
+        if (r.isHost) addFeed('Sən otağın hostusan', 'level');
+      }
+    });
+    NET.on('pos', onNetPos);
+    NET.on('ev', onNetEv);
+    NET.on('snap', applySnapshot);
+  }
+
+  // ---------------------------------------------------------- loop
+  function frame(ts) {
+    var dt = lastTs ? Math.min(ts - lastTs, 60) : 16;
+    lastTs = ts;
+
+    if (S.mode === 'playing') {
+      S.time += dt;
+      S.totalTime += dt;
+      if (invuln > 0) invuln -= dt / 1000;
+      if (shake > 0) shake = Math.max(0, shake - dt * 0.06);
+      if (flash > 0) flash = Math.max(0, flash - dt * 0.0024);
+      if (shootCd > 0) shootCd -= dt;
+      if (player && player.invuln > 0) player.invuln -= dt / 1000;
+
+      var drain = player.moving ? 0.052 : 0.026;
+      S.battery = Math.max(0, S.battery - dt * drain * 0.05);
+      if (S.battery <= 0.05 && !S.battDead) {
+        S.battDead = true;
+        flashPrompt('Batareya bitdi — qaranlıq!', 1800);
+      }
+      if (S.battery > 1) S.battDead = false;
+
+      for (var t = 0; t < traps.length; t++) {
+        var tr = traps[t];
+        if (tr.cool > 0) tr.cool -= dt / 1000;
+        if (tr.cool <= 0) tr.warn = 0;
+      }
+      for (var c = 0; c < chests.length; c++) {
+        if (chests[c].open) chests[c].openT += dt;
+      }
+
+      updatePlayer(dt);
+      if (isAuthority()) updateMonsters(dt);
+      else updateClientMonsterAnim(dt);
+      checkMonsters();
+      updateProjectiles(dt);
+      updateRemotes(dt);
+      updateMonsterNetwork(dt);
+      updateCamera(dt);
+      updateCompass();
+      updateBatt();
+      updateParty();
+      elTime.textContent = fmtTime(S.time);
+      netTick(dt);
+
+      // particles
+      for (var pi = particles.length - 1; pi >= 0; pi--) {
+        var p = particles[pi];
+        p.life -= dt / 1000;
+        if (p.life <= 0) { particles.splice(pi, 1); continue; }
+        p.x += p.vx * (dt / 1000);
+        p.y += p.vy * (dt / 1000);
+        p.vy += p.grav * (dt / 1000);
+        p.rot += p.spin * (dt / 1000);
+      }
+      for (var fi = floats.length - 1; fi >= 0; fi--) {
+        var fl = floats[fi];
+        fl.life -= dt / 1000;
+        fl.y -= dt * 0.028;
+        if (fl.life <= 0) floats.splice(fi, 1);
+      }
+    }
+
+    if (S.mode !== 'menu' && S.mode !== 'loading') render();
+    requestAnimationFrame(frame);
+  }
 
   // ---------------------------------------------------------- boot
   function loadImage(src) {
@@ -2182,19 +3540,62 @@
     });
   }
 
+  function bootWiring() {
+    var b = function (id) { return document.getElementById(id); };
+    if (b('btn-start')) b('btn-start').addEventListener('click', function () {
+      startGame({ seed: LOBBY.code && NET.session ? NET.session.seed || Math.floor(Math.random() * 1e9) : Math.floor(Math.random() * 1e9) });
+    });
+    if (b('btn-pause')) b('btn-pause').addEventListener('click', function () {
+      if (S.mode === 'playing') pauseGame();
+      else if (S.mode === 'paused') resumeGame();
+    });
+    if (b('btn-sound')) b('btn-sound').addEventListener('click', toggleSound);
+    if (b('btn-resume')) b('btn-resume').addEventListener('click', resumeGame);
+    if (b('btn-restart')) b('btn-restart').addEventListener('click', restartLevel);
+    if (b('btn-quit')) b('btn-quit').addEventListener('click', toMenu);
+    if (b('btn-next')) b('btn-next').addEventListener('click', nextLevel);
+    if (b('btn-retry')) b('btn-retry').addEventListener('click', function () { startGame({ seed: S.seed }); });
+    if (b('btn-menu')) b('btn-menu').addEventListener('click', toMenu);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('resize', resize);
+    window.addEventListener('blur', function () {
+      keys = {}; held = null; fireHeld = false;
+      if (S.mode === 'playing') pauseGame();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden && S.mode === 'playing') pauseGame();
+    });
+    window.addEventListener('wheel', function (e) {
+      if (S.mode === 'playing') e.preventDefault();
+    }, { passive: false });
+
+    if (elTouch) {
+      elTouch.addEventListener('pointerdown', touchStart);
+      elTouch.addEventListener('pointerup', touchEnd);
+      elTouch.addEventListener('pointercancel', touchEnd);
+      elTouch.addEventListener('pointerleave', touchEnd);
+      elTouch.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    }
+  }
+
   function boot() {
     resize();
-    Promise.all([
-      loadImage('assets/tiles.png'),
-      loadImage('assets/traps.png'),
-      loadImage('assets/props.png'),
-      loadImage('assets/items.png'),
-      loadImage('assets/player.png'),
-      loadImage('assets/monsters.png'),
-      loadImage('assets/ui.png')
-    ]).then(function (r) {
+    bootWiring();
+    wireLobby();
+    wireNet();
+    LOBBY.name = 'Oyunçu' + (1 + Math.floor(Math.random() * 99));
+    LOBBY.color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+    paintLobby();
+
+    var srcs = [
+      'assets/tiles.png', 'assets/traps.png', 'assets/props.png', 'assets/items.png',
+      'assets/player.png', 'assets/monsters.png', 'assets/ui.png', 'assets/weapons.png'
+    ];
+    Promise.all(srcs.map(loadImage)).then(function (r) {
       IMG.tiles = r[0]; IMG.traps = r[1]; IMG.props = r[2]; IMG.items = r[3];
-      IMG.player = r[4]; IMG.monsters = r[5]; IMG.ui = r[6];
+      IMG.player = r[4]; IMG.monsters = r[5]; IMG.ui = r[6]; IMG.weapons = r[7];
       var missing = [];
       Object.keys(IMG).forEach(function (k) { if (!IMG[k]) missing.push(k); });
       if (missing.length) {
@@ -2202,6 +3603,9 @@
         return;
       }
       buildTextures();
+      // a tiny dummy level so HUD canvases can paint their sprites
+      RNG = mulberry32(12345);
+      updateWeaponBar();
       updateHud();
       S.mode = 'menu';
       elLoading.classList.add('done');
@@ -2213,22 +3617,20 @@
     });
   }
 
+  // debug helpers (?debug=1)
   if (/[?&]debug=1/.test(location.search)) {
     window.__ember = {
-      state: S,
-      maze: function () { return maze; },
-      player: function () { return player; },
-      monsters: function () { return monsters; },
-      chests: function () { return chests; },
-      traps: function () { return traps; },
-      start: startGame,
+      state: S, net: NET, maze: function () { return maze; }, player: function () { return player; },
+      monsters: function () { return monsters; }, chests: function () { return chests; },
+      inv: INV, weapons: WEAPONS, start: startGame,
+      give: function (k) { giveWeapon(k); },
+      ammo: function (k, n) { INV.ammo[k] = n; updateHud(); },
       gotoKey: function () {
         if (!player) return;
         player.cx = maze.keyChest.x; player.cy = maze.keyChest.y;
         player.fx = player.cx; player.fy = player.cy;
         snapCamera(); updatePrompt();
       },
-      openNear: function () { interact(); },
       teleport: function (x, y, arrive) {
         if (!walkable(maze, x, y)) return false;
         player.cx = x; player.cy = y; player.fx = x; player.fy = y;

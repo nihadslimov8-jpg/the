@@ -1,0 +1,127 @@
+{
+ "cell": 128,
+ "cols": 9,
+ "rows": 4,
+ "spr": {
+  "pickaxe": [
+   0,
+   0
+  ],
+  "crowbar": [
+   1,
+   0
+  ],
+  "mace": [
+   2,
+   0
+  ],
+  "machete": [
+   3,
+   0
+  ],
+  "crossbow": [
+   4,
+   0
+  ],
+  "revolver": [
+   5,
+   0
+  ],
+  "shotgun": [
+   6,
+   0
+  ],
+  "flareLauncher": [
+   7,
+   0
+  ],
+  "flintlock": [
+   8,
+   0
+  ],
+  "bolt": [
+   0,
+   1
+  ],
+  "shells": [
+   1,
+   1
+  ],
+  "flares": [
+   2,
+   1
+  ],
+  "molotov": [
+   3,
+   1
+  ],
+  "fireFan": [
+   4,
+   1
+  ],
+  "burst": [
+   5,
+   1
+  ],
+  "tracer": [
+   6,
+   1
+  ],
+  "smokePuff": [
+   7,
+   1
+  ],
+  "splatter": [
+   8,
+   1
+  ],
+  "flashSmall": [
+   0,
+   2
+  ],
+  "flashMed": [
+   1,
+   2
+  ],
+  "flashBig": [
+   2,
+   2
+  ],
+  "flashPistol": [
+   3,
+   2
+  ],
+  "flashShort": [
+   4,
+   2
+  ],
+  "gunFlash": [
+   5,
+   2
+  ],
+  "boltRelease": [
+   6,
+   2
+  ],
+  "flareBlast": [
+   7,
+   2
+  ],
+  "shotgunBlast": [
+   8,
+   2
+  ],
+  "explosionSm": [
+   0,
+   3
+  ],
+  "explosionMd": [
+   1,
+   3
+  ],
+  "explosionSmoke": [
+   2,
+   3
+  ]
+ }
+}

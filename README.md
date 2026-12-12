@@ -1,103 +1,134 @@
-# Ember Labyrinth — Zindan Labirinti
+# Ember Labyrinth — Zindan Labirinti (ko-op)
 
-Qaranlıq zindanda keçən, tam **statik** (backend-siz) piksel-labirint oyunu. Bütün qrafika
-istifadəçinin təqdim etdiyi sprite sheet-lərdən kəsilmiş real piksel-art atlaslarıdır.
+Qaranlıq zindanda keçən **statik** (backend-siz) izometrik piksel-labirint oyunu.
+Supabase Realtime ilə **real vaxtda ko-op multiplayer** dəstəkləyir — öz serverimiz yoxdur,
+bütün sinxronizasiya Supabase kanalı üzərindən gedir.
 
 ## Layihə
 - **Ad**: Ember Labyrinth
-- **Məqsəd**: Fənər batareyası bitməzdən əvvəl sandıqdan qızıl açarı tap, qara quşlardan qaç
-  və çıxış qapısına çat.
-- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D). Framework, build addımı, Node.js server,
-  API, WebSocket və backend yoxdur.
+- **Məqsəd**: Fənər batareyası bitməzdən əvvəl sandıqdan qızıl açarı tap, qara quşlardan qorun
+  və çıxış qapısına çat — tək və ya dostlarınla.
+- **Texnologiya**: HTML + CSS + JavaScript (Canvas 2D) + Supabase Realtime (WebSocket).
+  Framework, build addımı, Node.js server, öz API-miz və öz WebSocket serverimiz yoxdur.
+
+## Oynamaq
+Statik hostinqin istənilən yerinə qoyun (Render / GitHub Pages / Netlify / Cloudflare Pages).
+`index.html`-i açmaq kifayətdir.
 
 ## İşləyən funksiyalar
 
-### Vizual (istinad şəkillərinə uyğun)
-- **İzometrik (2:1) zindan renderi** — döşəmə almaz plitələri, həcmli daş divar blokları
-  (iki yan üz + üst qapaq, kəskin künc kölgələri), divarların üzərində real daş hörgü fakturası.
-- **Pəncərədən kənar qaranlıq** — zindanın ətrafı tam qara boşluqdur və orada **nəhəng qara
-  quşlar** qanad çalıb gözləyir; yalnız qırmızı gözləri parıldayır (istinad şəkillərindəki kimi).
-- **Fənər işığı**: 3 qatlı yumşaq konus (halo + əsas şüa + isti nüvə), baş lampası halosu,
-  titrəyən alov, məsafə ilə sönən işıq, havada üzən toz zərrələri, linza parıltısı.
-- **Okklyuziya**: oyunçunun qarşısındakı divar yarışəffaf olur və oyunçu heç vaxt divar
-  arxasında itmir.
-- Dərinliyə görə sıralanmış (painter's algorithm) divar/obyekt/aktyor renderi.
-- Kölgələr, rim-light, brazyer işığı, qapı işığı, sandıq parıltısı, qızıl qığılcımları.
+### Multiplayer (Supabase Realtime)
+- **Otaq yaratma** → 6 simvolluq unikal kod (I/O/0/1 oxşar hərflər çıxarılıb ki, ucadan deyilə bilsin).
+- **Kodla qoşulma** → eyni kodla girən hər kəs **eyni labirintdə** oynayır (otaq kodu = seed).
+- **Presence** → otaqdakı oyunçular canlı izlənilir: ad, rəng, can, mərhələ, silah.
+- **Mövqə sinxronu** → `broadcast` ilə ~95 ms throttle, hərəkət addım-addım interpolasiya olunur.
+- **Oyun hadisələri** sinxron: sandıq açma, açar tapma, əşya yığma, tələ, düşmən ölümü, zərbə, mərhələ keçidi.
+- **Host authority**: otaqda ən kiçik id-li klient düşmənləri simulyasiya edir və 110 ms-də bir
+  snapshot yayımlayır. Qalan klientlər yalnız render edir — düşmənlər iki dəfə hərəkət etmir.
+  Host çıxsa, hostluq avtomatik keçir.
+- **Can / zədə** hər oyunçuda ayrıdır (öz tərəfinizdə hesablanır), sandıq və açar ortaqdır.
+- **Yenidən qoşulma**: bağlantı düşsə, 6 cəhdə qədər eksponensial geri çəkilmə ilə bərpa olunur.
+- **Təhlükəsizlik**: brauzerdə yalnız **anon (public) açar** var. `service_role` / secret açar
+  koda heç vaxt düşmür. Spam qorunması: 12 hadisə/saniyə limiti, mövqeyə throttle.
 
-### Oyun mexanikaları
-- Sonsuz avtomatik generasiya olunan labirint (recursive backtracker + otaqlar + əlavə qapılar),
-  hər mərhələdə daha böyük. Növbəti labirint əvvəlcədən hazırlanır — keçid ani olur.
-- **Oyunçu sürəti azaldılıb**: hər addım 205 ms (əvvəl 130 ms) — addımlar ağır və oxunaqlıdır.
-- **Üç fərqli düşmən arxetipi, hər birinin özünə xas hərəkəti var** (oyunçunu kopyalamır):
-  - **İzləyici (stalker)** — yol tapır (BFS), yalnız maneəsiz xətti görəndə təqib edir;
-    oyunçunu 1 hücrə məsafədə saxlayır, qaçmağa imkan verir.
-  - **Qoxu alan (prowler)** — divar arxasından da hiss edir, amma yalnız öz yuvası ətrafında
-    patrul edir; təqib məsafəsi qısadır.
-  - **Hücumçu (charger)** — düz xəttdə oyunçunu görəndə dayanıb "windup" edir, sonra 6 hücrə
-    şarj edir, divara çırpılıb `rest` vəziyyətinə düşür.
-- **Düşmən davranış vəziyyətləri**: idle → patrol → search (son görülən nöqtə) → hunt →
-  dazzle/retreat (fənər işığından qorxur) → windup → dash → rest → strike.
-- **Ədalətli döyüş**: düşmən oyunçunun hücrəsinə girmir (lunge edir), yalnız qarşıdan vurur,
-  3 saniyə hücum soyutması, 2.1 s toxunulmazlıq, zərbədən sonra geri sıçrayır.
-- Təqib sürəti oyunçu sürətindən aşağıdır — düz dəhlizdə qaçmaq həmişə mümkündür.
-- **Batareya mexaniki**: fənər enerjisi azalır, işıq radiusu kiçilir, HUD-da batareya ikonu;
-  batareya yığılır. Fənər söndükdə qaranlıq qalır.
-- **Sandıqlar**: qızıl açar sandığı + bonus sandıqlar (qızıl/batareya/can). `E` ilə açılır.
-- **Tələlər**: tikan tələləri — basdıqda 2.6 s işə düşür, tikanlar görünür, sonra geri çəkilir.
-- **Toplanan əşyalar**: batareya, qızıl kisəsi, can iksiri (üzən animasiya + parıltı).
-- Kompas: açar tapıldıqda çıxışın istiqamətini göstərir.
-- Səs: Web Audio ilə prosedural effektlər (açar, sikkə, zərbə, tikan, hürüş, qapı, şarj).
-- Klaviatura (WASD + oxlar, kiril hərfləri də) + mobil toxunma D-pad.
-- **URL heç vaxt dəyişmir** — bütün ekranlar overlay-dir, router yoxdur.
+### Silah sistemi (yeni)
+Sandıqlardan çıxan silahlar döyüşü tamamilə dəyişir:
+
+| Silah | Növ | Zərər | Mərmi |
+|---|---|---|---|
+| Paslı qazma | yaxın | 2 | ∞ |
+| Ağır loma | yaxın | 2 | ∞ |
+| Tikanlı gürz | yaxın | 3 | ∞ |
+| Kəşfiyyatçı palası | yaxın | 3 | ∞ |
+| Köhnə arbalet | məsafə | 4 | Ox |
+| Vintaj revolver | məsafə | 5 | Güllə |
+| İki lüləli tüfəng | məsafə (5 güllə) | 2×5 | Patron |
+| Fişəng atan | məsafə + partlayış | 3 | Fişəng |
+| Əl tüfəngi | məsafə | 7 | Güllə |
+
+- `Space` — vur / at (basılı saxlayanda avtomatik), `Q` və ya `1-5` — silah dəyiş.
+- Mərmi dəstləri və silah sandıqları xəritədə tapılır; eyni silah təkrar tapılsa mərmiyə çevrilir.
+- Yaxın döyüş qutusu/qabları da sındırır (qızıl düşür).
+
+### Vizual keyfiyyət (yenidən quruldu)
+- **Aydın material iyerarxiyası**: isti, fənərlə işıqlanmış döşəmə ↔ soyuq, tünd daş divar üstü.
+  Divarlar artıq döşəmə ilə qarışmır.
+- **Bərk (opak) hörgü divarları**: kərpic kursları və şaquli birləşmələr çəkilir, atlasın yumşaq
+  alfası divarı şəffaf etmir. 4 fərqli divar üstü tonu → qonşu bloklar bir-birinə yapışmır.
+- Divar üstlərinin lampaya baxan kənarları işıqlanır — "divarın təpəsi" oxunur.
+- **Okklyuziya yumşaldıldı**: yalnız oyunçunu həqiqətən örtən blok şəffaflaşır (əvvəl bütün otaq şüşə kimi idi).
+- Tündlük heç vaxt tam qara deyil — zindan həmişə oxunur.
+
+### Atmosfer
+- **Statik arxa fon**: yavaş üzən duman qatları + məsafədə soyuq/isti işıq ləkələri (soft, atmosferik).
+- Brazyer və məşəllər real işıq hovuzları yaradır, alov titrəyir.
+- Fənər konusu 3 qat (halo + əsas şüa + isti nüvə), linza parıltısı, havada toz zərrələri.
+- Güllə izləri, atəş alovları, partlayışlar və qığılcımlar yeni silah atlasından.
+
+### Naviqasiya və UX
+- **Mini xəritə** (sağ aşağı) — kəşf etdiyiniz dəhlizlər, çıxış, komanda yoldaşları.
+- **Silah paneli** (aşağı mərkəz) — ikonlar, mərmi sayğacı, aktiv slot vurğusu.
+- **Komanda siyahısı** (solda) — ad, rəng, can.
+- **Hadisə lenti** (sağda) — kim qoşuldu, açar tapıldı, kim yaralandı.
+- **Şəbəkə nişanı** — Onlayn / Qoşulur / Bərpa / Xəta.
+- Kompas: açar tapıldıqda çıxışın istiqaməti və məsafəsi.
+
+### Oyun mexanikaları (köhnə mexanika qorunub)
+- Sonsuz avtomatik labirint generasiyası (recursive backtracker + otaqlar + əlavə qapılar).
+- **Üç düşmən arxetipi**: izləyici (BFS təqib, yalnız xətti görəndə), qoxu alan (divar arxasından
+  hiss edir, qısa radius), hücumçu (düz xəttdə windup → 6 hücrə şarj → divara çırpılıb rest).
+- Fənər şüası düşmənləri qorxudur (charger istisna), batareya azaldıqca işıq radiusu kiçilir.
+- Ədalətli döyüş: düşmən oyunçunun hücrəsinə girmir, yalnız qarşıdan vurur, 3 s soyutma, 2 s toxunulmazlıq.
+- Tikan tələləri, bonus sandıqlar (qızıl/batareya/can/mərmi).
+- Web Audio ilə prosedural səslər (atəş, tüfəng, partlayış, açar, sikkə, zərbə, tələ).
 
 ## İdarəetmə
 | Hərəkət | Düymələr |
 |---|---|
-| İrəli | `W` / `↑` |
-| Geri | `S` / `↓` |
-| Sola | `A` / `←` |
-| Sağa | `D` / `→` |
+| Hərəkət | `W A S D` / oxlar (kiril дəstəklənir) |
+| Vur / at | `Space` (basılı saxla = avtomatik) |
 | Sandıq aç | `E` / `Enter` |
-| Fasilə | `Esc` |
+| Silah dəyiş | `Q` və ya `1`–`5` |
 | Səs | `M` |
+| Fasilə | `Esc` |
 | Mərhələni yenidən | `R` |
 
-## Balans qeydləri
-- Oyunçu addımı: **205 ms**, təqib edən quş: **268–330 ms** → oyunçu həmişə sürətlidir.
-- Batareya sərfi: yerimə zamanı ~0.00275%/ms, duranda ~0.0014%/ms (≈ 2 dəqiqə tam enerji).
-- Can: 3 ürək, zərbə = 1 ürək, 2.1 s gigiyena pəncərəsi.
+Mobil: ekran D-pad + atəş/silah düymələri (yalnız toxunma cihazlarında görünür).
 
 ## Fayl strukturu
 ```
-index.html          # bütün ekranlar (menyu / oyun / fasilə / keçid / oyun sonu)
-styles.css          # UI, HUD, ekranlar, responsiv, toxunma D-pad
-game.js             # izometrik render, işıq/oklüziya, labirint gen, düşmən AI, sandıqlar, səs
-assets/tiles.png    # döşəmə + divar + qapılar (128px hücrə, 8x3)
-assets/traps.png    # tikan / quyu / qaz tələləri (8x1)
-assets/props.png    # dekor props (8x4)
-assets/items.png    # açar, sandıq, batareya, iksir, kompas, sikkə (8x3)
-assets/player.png   # 4 istiqamət x 6 kadr (128px hücrə, 6x4)
-assets/monsters.png # qara quş: idle/chase/attack/death x 4 kadr (4x4)
-assets/ui.png       # HUD ikonları: ürək, batareya, açar, slot, kompas (64px hücrə, 8x3)
-assets/atlas.json   # atlas ölçüləri
-tools/              # sprite sheet-lərdən atlasları yenidən quran Python skriptləri
+index.html          # bütün ekranlar: lobbi / oyun / fasilə / keçid / oyun sonu
+styles.css          # UI, HUD, silah paneli, komanda, lent, lobbi, responsiv
+net.js              # Supabase Realtime qatı (otaq, presence, broadcast, snapshot)
+game.js             # izometrik render, işıq, labirint, silahlar, düşmən AI, audio
+assets/tiles.png    # döşəmə + divar + qapılar (128px hücrə)
+assets/weapons.png  # YENİ: silah, mərmi, atəş alovu, partlayış sprite-ları (9x4, 128px)
+assets/weapons.json # silah atlasının hücrə koordinatları
+assets/items.png    # açar, sandıq, batareya, iksir, kompas, sikkə
+assets/props.png    # dekor (barrel, brazyer, məşəl, sütun, ...)
+assets/traps.png    # tikan / quyu / qaz tələləri
+assets/player.png   # 4 istiqamət x 6 kadr
+assets/monsters.png # qara quş: idle/chase/attack/death x 4 kadr
+assets/ui.png       # HUD ikonları
 ```
 
-### Qrafikanı yenidən qurmaq
-Sprite sheet-lər `tools/sheets/` içindədir; atlasları yenidən yığmaq üçün:
-```bash
-python3 tools/slice_sheets.py walls miner raven items1 traps props items2 ui
-python3 tools/pack.py
-```
+## Supabase qurulumu
+Oyun `net.js` içində Supabase layihə URL-i və **public anon** açarını istifadə edir.
+Realtime kanal adı: `ember:<OTAQQODU>`. Əlavə cədvəl, RLS siyasəti və ya edge function tələb olunmur —
+hər şey Realtime `broadcast` + `presence` üzərində qurulub, yəni **statik hostinqə tam uyğundur**.
 
-## Render.com-da deploy
-1. Repo-nu Render-ə qoşun → **New → Static Site**.
-2. **Publish Directory**: `.` (repo kökü) — build command boş qalır.
-3. Deploy. HTTPS avtomatik işləyir.
+> **Qeyd**: Supabase-in `sb_publishable_...` açarı bu layihədə 401 qaytarır; onun əvəzinə
+> anon JWT açarı istifadə olunur. `service_role` açarı koda daxil edilmir.
 
-`render.yaml` faylı da əlavə olunub (infrastructure-as-code).
-
-## Deploy statusu
-- **Platform**: Render Static Site (backend yoxdur) / istənilən statik host
+## Deploy
+- **Platform**: istənilən statik host (Render Static Site / GitHub Pages / Netlify)
+- `render.yaml` infrastructure-as-code faylı əlavə olunub.
+- Render: **New → Static Site**, Publish Directory `.`, build command boş.
 - **Status**: ✅ Hazır
-- **Son yenilənmə**: 2026-12-12 (izometrik yenidənqurma, 3 növ düşmən AI, balans)
+- **Son yenilənmə**: 2026-12-12 — ko-op multiplayer, silah sistemi, vizual/atmosfer yenilənməsi
+
+## Hələ edilməyib / növbəti addımlar
+- Səsli chat (Supabase-dən kənar xidmət lazımdır).
+- Otaq siyahısı / qlobal lobbi (cədvəl + RLS tələb edər).
+- Replay / statistika saxlanması (D1 və ya Supabase table).
+- Düşmənlərin kliyentdə tam proqnozu (hazırda host snapshot-u ilə hamarlanır).
