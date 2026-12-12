@@ -113,7 +113,7 @@
     machete: { name: 'Kəşfiyyatçı palası', kind: 'melee', dmg: 4, cd: 250, reach: 1.8, spr: 'machete', ammo: null },
     crossbow: { name: 'Köhnə arbalet', kind: 'ranged', ammo: 'bolt', dmg: 4, cd: 420, speed: 620, spr: 'crossbow', proj: 'bolt', flash: 'boltRelease' },
     revolver: { name: 'Vintaj revolver', kind: 'ranged', ammo: 'bullet', dmg: 5, cd: 330, speed: 1250, spr: 'revolver', proj: 'tracer', flash: 'flashPistol' },
-    shotgun: { name: 'İki lüləli tüfəng', kind: 'ranged', ammo: 'shell', dmg: 2, pellets: 5, spread: 0.34, cd: 700, speed: 980, spr: 'shotgun', proj: 'tracer', flash: 'shotgunBlast' },
+    shotgun: { name: 'İki lüləli tüfəng', kind: 'ranged', ammo: 'shell', dmg: 3, pellets: 6, spread: 0.22, cd: 660, speed: 1040, spr: 'shotgun', proj: 'tracer', flash: 'shotgunBlast' },
     flareLauncher: { name: 'Fişəng atan', kind: 'ranged', ammo: 'flare', dmg: 3, cd: 800, speed: 420, spr: 'flareLauncher', proj: 'flareShot', flash: 'flareBlast', splash: 1.7 },
     flintlock: { name: 'Əl tüfəngi', kind: 'ranged', ammo: 'bullet', dmg: 7, cd: 640, speed: 1100, spr: 'flintlock', proj: 'tracer', flash: 'flashBig' }
   };
@@ -2885,8 +2885,43 @@
     updateHud();
   }
 
+  // Nişan yardımı: atış xəttinə ən yaxın canlını tapır. Sıfırdan hədəf
+  // seçmir — yalnız istiqaməti bir az "yapışdırır" ki, döyüş ədalətli
+  // qalsın, amma boşa atış azalsın (settings → Oyun → Nişan yardımı).
+  function aimAssistTarget(ang) {
+    if (!AIM.assist || !monsters.length) return null;
+    var best = null, bestScore = AIM.arc;
+    var px = isoX(player.fx, player.fy), py = isoY(player.fx, player.fy) - 22;
+    for (var i = 0; i < monsters.length; i++) {
+      var m = monsters[i];
+      if (m.state === 'dead') continue;
+      var mx = isoX(m.fx != null ? m.fx : m.cx, m.fy != null ? m.fy : m.cy) - px;
+      var my = (isoY(m.fx != null ? m.fx : m.cx, m.fy != null ? m.fy : m.cy) - 22) - py;
+      var dist = Math.hypot(mx, my);
+      if (dist < 1) return { ang: ang, dist: dist };
+      if (dist > AIM.range) continue;
+      var a = Math.atan2(my, mx);
+      var diff = Math.atan2(Math.sin(a - ang), Math.cos(a - ang));
+      var score = Math.abs(diff);
+      if (score < bestScore) { bestScore = score; best = { ang: a, dist: dist, diff: diff }; }
+    }
+    return best;
+  }
+
   function fireProjectile(w, dv, spread) {
-    var ang = DIR_ANG[player.dir] + spread * 0.9;
+    var baseAng = DIR_ANG[player.dir];
+    // spread is authored in "screen" degrees; shrink it so shots land where the
+    // hero is pointing instead of scattering across half a tile
+    var jitter = spread * 0.55;
+    var ang = baseAng + jitter;
+
+    var assist = (spread === 0) ? aimAssistTarget(baseAng) : null;
+    if (assist && Math.abs(assist.diff) > 0.0001) {
+      // blend, never snap: the closer the beast, the stronger the pull
+      var pull = AIM.pull * clamp(1 - assist.dist / AIM.range, 0.2, 1);
+      ang = baseAng + assist.diff * pull;
+    }
+
     var speed = w.speed;
     var vx = Math.cos(ang) * speed;
     var vy = Math.sin(ang) * speed * (HH / HW); // keep iso foreshortening
@@ -2896,6 +2931,7 @@
       gx: player.fx, gy: player.fy,
       wx: isoX(player.fx, player.fy), wy: isoY(player.fx, player.fy) - 22,
       vx: vx, vy: vy, ang: ang,
+      home: assist ? { on: true } : null,
       ox: 0, oy: 0, z: 22,
       dmg: w.dmg + bonusDmg(), splash: w.splash || 0,
       life: w.ammo === 'bolt' ? 1.5 : (w.proj === 'flareShot' ? 1.9 : 0.9),
@@ -3073,15 +3109,49 @@
     m.pIdx = 0;
   }
 
-  function monsterCanSee(m) {
+  function monsterCanSee(m, t) {
     if (S.mode !== 'playing' || !player) return false;
-    var d = gridDist(m.cx, m.cy, player.cx, player.cy);
+    t = t || player;
+    var d = gridDist(m.cx, m.cy, t.cx, t.cy);
     if (d > m.site) return false;
     if (m.type === 'prowler') return d <= m.site;
-    return hasLine({ x: m.cx, y: m.cy }, { x: player.cx, y: player.cy }, maze);
+    return hasLine({ x: m.cx, y: m.cy }, { x: t.cx, y: t.cy }, maze);
+  }
+
+  // Zombies in a co-op room spread across the whole party: whoever is closest
+  // wins, so they never all pile onto the host. Solo keeps the old behaviour.
+  function monsterTarget(m) {
+    if (!m.zombie || !NET || !NET.isOnline()) return player;
+    var best = player, bestD = gridDist(m.cx, m.cy, player.cx, player.cy);
+    if (S.hp <= 0) bestD = 9999;
+    for (var id in remotes) {
+      if (!Object.prototype.hasOwnProperty.call(remotes, id)) continue;
+      var r = remotes[id];
+      if (r.dead) continue;
+      var rc = Math.round(r.fx != null ? r.fx : r.cx);
+      var rr = Math.round(r.fy != null ? r.fy : r.cy);
+      var d = gridDist(m.cx, m.cy, rc, rr);
+      if (d < bestD) { bestD = d; best = { cx: rc, cy: rr, id: id, remote: true }; }
+    }
+    return best;
   }
 
   function monsterStep(m, nx, ny, speedMs) {
+    if (m.zombie && NET && NET.isOnline()) {
+      var blocked = false;
+      for (var rid in remotes) {
+        if (!Object.prototype.hasOwnProperty.call(remotes, rid)) continue;
+        var rr0 = remotes[rid];
+        if (rr0.dead) continue;
+        if (Math.round(rr0.fx != null ? rr0.fx : rr0.cx) === nx &&
+            Math.round(rr0.fy != null ? rr0.fy : rr0.cy) === ny) { blocked = true; break; }
+      }
+      if (!blocked && !(player && player.cx === nx && player.cy === ny) &&
+          !walkable(maze, nx, ny)) {
+        m.path = null;
+        return;
+      }
+    }
     if (player && player.cx === nx && player.cy === ny) {
       // Landing on the hero is a wind-up, not an instant kill: this is the
       // window where the player gets to swing first.
@@ -3177,7 +3247,8 @@
       }
       if (m.state === 'dash') continue;
 
-      var dPlayer = gridDist(m.cx, m.cy, player.cx, player.cy);
+      var tgt = monsterTarget(m);
+      var dPlayer = gridDist(m.cx, m.cy, tgt.cx, tgt.cy);
       var lit = !m.zombie && inBeam(m.cx, m.cy, dPlayer) && hasLine({ x: player.cx, y: player.cy }, { x: m.cx, y: m.cy }, maze);
       if (lit && m.type !== 'charger' && dPlayer <= 4.2) {
         m.dazzle = 850;
@@ -3199,16 +3270,16 @@
         continue;
       }
 
-      var sees = monsterCanSee(m);
+      var sees = monsterCanSee(m, tgt);
       if (sees) {
-        m.lastSeen = { x: player.cx, y: player.cy };
+        m.lastSeen = { x: tgt.cx, y: tgt.cy };
         m.memory = 2200;
         if (m.type === 'charger') {
-          var aligned = (m.cx === player.cx || m.cy === player.cy);
+          var aligned = (m.cx === tgt.cx || m.cy === tgt.cy);
           if (aligned && m.state !== 'windup' && m.state !== 'dash' && dPlayer <= 8 && dPlayer > 1) {
             m.state = 'windup';
             m.windT = 700;
-            m.chargeDir = dirBetween(m.cx, m.cy, player.cx, player.cy);
+            m.chargeDir = dirBetween(m.cx, m.cy, tgt.cx, tgt.cy);
             sfx('growl');
             continue;
           }
@@ -3216,7 +3287,7 @@
         if (m.state !== 'hunt' && dPlayer > 1) {
           m.state = 'hunt';
           m.repathT = 0;
-          m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
+          m.path = pathTo(m.cx, m.cy, tgt.cx, tgt.cy);
         }
       } else if (m.memory > 0) {
         m.memory -= dt;
@@ -3225,12 +3296,12 @@
       if (m.state === 'hunt') {
         if (sees) {
           if (dPlayer <= 1) {
-            m.dir = dirBetween(m.cx, m.cy, player.cx, player.cy);
+            m.dir = dirBetween(m.cx, m.cy, tgt.cx, tgt.cy);
             continue;
           }
           m.repathT -= dt;
           if (m.repathT <= 0 || !m.path || !m.path.length) {
-            m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
+            m.path = pathTo(m.cx, m.cy, tgt.cx, tgt.cy);
             m.repathT = m.zombie ? 780 : (m.type === 'charger' ? 280 : 520);
           }
           followPath(m, m.huntStep);
@@ -3318,8 +3389,37 @@
     return Math.abs(diff) < 0.66;
   }
 
+  // The host resolves zombie bites for the whole party; every player still
+  // owns their own HP, so a remote hit is announced over the wire as 'dmg'.
+  function checkRemoteBites() {
+    if (!NET || !NET.isOnline() || !NET.isHost()) return;
+    for (var i = 0; i < monsters.length; i++) {
+      var m = monsters[i];
+      if (m.state === 'dead' || m.state === 'stagger') continue;
+      if (!m.zombie) continue;
+      for (var id in remotes) {
+        if (!Object.prototype.hasOwnProperty.call(remotes, id)) continue;
+        var r = remotes[id];
+        if (r.dead || r.hpRem <= 0) continue;
+        var rx = Math.round(r.fx != null ? r.fx : r.cx);
+        var ry = Math.round(r.fy != null ? r.fy : r.cy);
+        var d = gridDist(m.cx, m.cy, rx, ry);
+        var lunging = (m.state === 'dash' || m.state === 'strike' || m.state === 'windup');
+        if (!(d <= 1 && (lunging || m.attackCd <= 0))) continue;
+        netEvent({
+          t: 'dmg', tg: id, dmg: Math.max(3, Math.round(m.zDmg || 6)),
+          msg: (m.zName || 'Zombi') + ' səni dişlədi!'
+        });
+        m.attackCd = 3400 + rf() * 900;
+        break;
+      }
+    }
+  }
+
   function checkMonsters() {
     if (invuln > 0 || !player) return;
+    checkRemoteBites();
+    if (S.hp <= 0) return;
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
       if (m.state === 'dead' || m.state === 'stagger') continue;
@@ -3562,7 +3662,7 @@
           startLevel(d.lv, true);
           addFeed('Mərhələ ' + d.lv + ': komanda irəlilədi', 'level');
         }
-        paintLobby();
+        zsLobbyChanged();
         break;
       case 'down':
         addFeed('Komanda yoldaşı yıxıldı', 'hurt');
@@ -3583,13 +3683,41 @@
         if (d && d.seed != null && S.mode !== 'playing' && S.mode !== 'paused') {
           beginRoomWorld(d);
           addFeed('Oyun başladı', 'level');
+        } else if (d && d.seed != null) {
+          // host relaunched while we were still on a finished run: follow
+          beginRoomWorld(d);
         }
         break;
       case 'wave':
-        if (S.arena) {
+        if (S.zombie) {
+          ZW.wave = Math.max(ZW.wave, d.n || 0);
+          ZW.pending = d.c || ZW.pending;
+          ZW.state = 'spawning';
+          if (elLevel) elLevel.textContent = String(ZW.wave);
+          showBanner('DALĞA ' + (d.n || 1) + (d.boss ? ' — HORD BAŞÇISI' : ''), 2600, true);
+          sfx('wave');
+          paintZombieHud(true);
+        } else if (S.arena) {
           ARENA.wave = Math.max(ARENA.wave, d.n || 0);
           showBanner('DALĞA ' + (d.n || 1) + ' — sürü gəlir', 2600, true);
           paintArenaHud();
+        }
+        break;
+      case 'wbreak':
+        if (S.zombie) {
+          ZW.state = 'break';
+          ZW.breakUntil = performance.now() + (d.ms || Z_WAVE_BREAK_MS);
+          showBanner('DALĞA ' + (d.n || 1) + ' TƏMİZLƏNDİ', 2400);
+          paintZombieHud(true);
+        }
+        break;
+      case 'zspawn':
+        if (S.zombie && !isAuthority()) spawnRemoteZombie(d);
+        break;
+      case 'dmg':
+        // authority reports a zombie landed on us: only we may change our HP
+        if (S.zombie && d.dmg) {
+          damage(Math.max(1, Math.round(d.dmg)), d.msg || 'Zombi səni dişlədi!');
         }
         break;
     }
@@ -4173,14 +4301,14 @@
   var ZW = {
     active: false, wave: 0, alive: 0, spawned: 0, pending: 0,
     waveStart: 0, breakUntil: 0, state: 'idle', kills: 0, best: 0,
-    nextSpawn: 0, batch: 0, lastLabel: '', dmgBonus: 0
+    nextSpawn: 0, batch: 0, lastLabel: '', dmgBonus: 0, authority: true
   };
   // row = zombie archetype; cols = idle / walk A / walk B / attack
   var ZOMBIE_TYPES = [
-    { key: 'miner', name: 'Mədənçi', row: 0, hp: 22, step: 330, dmg: 7, sight: 9, scale: 1.00, gold: 6 },
-    { key: 'rotter', name: 'Çürük', row: 1, hp: 16, step: 300, dmg: 5, sight: 10, scale: 0.96, gold: 5 },
-    { key: 'trooper', name: 'Zirehli', row: 2, hp: 46, step: 375, dmg: 10, sight: 8, scale: 1.02, gold: 11 },
-    { key: 'toxic', name: 'Toksik', row: 3, hp: 32, step: 340, dmg: 8, sight: 9, scale: 0.98, gold: 8 }
+    { key: 'miner', name: 'Mədənçi', row: 0, hp: 22, step: 395, dmg: 7, sight: 9, scale: 1.00, gold: 6 },
+    { key: 'rotter', name: 'Çürük', row: 1, hp: 16, step: 365, dmg: 5, sight: 10, scale: 0.96, gold: 5 },
+    { key: 'trooper', name: 'Zirehli', row: 2, hp: 46, step: 445, dmg: 10, sight: 8, scale: 1.02, gold: 11 },
+    { key: 'toxic', name: 'Toksik', row: 3, hp: 32, step: 405, dmg: 8, sight: 9, scale: 0.98, gold: 8 }
   ];
   var Z_WAVE_BREAK_MS = 5200;
 
@@ -4189,7 +4317,7 @@
   // wave n -> how many walkers, how hard each one hits
   function zombieWaveSize(n) { return Math.min(9 + n * 4, 38); }
   function zombieWaveHpMul(n) { return Math.pow(1.135, n - 1); }
-  function zombieWaveSpeed(n) { return Math.max(0.55, 1 - (n - 1) * 0.035); }
+  function zombieWaveSpeed(n) { return Math.max(0.72, 1 - (n - 1) * 0.022); }
 
   function spawnZombie(dir) {
     if (!maze || !player) return null;
@@ -4236,6 +4364,29 @@
     mons.dir = dirBetween(cx, cy, px, py);
     mons.anim = rf() * 4;
     monsters.push(mons);
+    // the host owns the horde: tell every client to add the same walker
+    if (NET && NET.isOnline() && NET.isHost()) {
+      netEvent({ t: 'zspawn', u: mons.uid, x: cx, y: cy, r: tp.row, nm: tp.name, sc: mons.zScale });
+    }
+    return mons;
+  }
+
+  // Client side of 'zspawn': build a purely visual walker that follows the
+  // host's snapshots (it never steps, never deals damage locally).
+  function spawnRemoteZombie(d) {
+    if (!maze || !d) return null;
+    for (var i = 0; i < monsters.length; i++) {
+      if (monsters[i].uid === d.u) return monsters[i];
+    }
+    var mons = makeMonster('stalker', d.x | 0, d.y | 0, d.u, false);
+    mons.zombie = true;
+    mons.zRow = clamp(d.r || 0, 0, 3);
+    mons.zName = d.nm || 'Zombi';
+    mons.zScale = d.sc || 1;
+    mons.state = 'hunt';
+    mons.rx = mons.cx; mons.ry = mons.cy;
+    mons.netTarget = true;
+    monsters.push(mons);
     return mons;
   }
 
@@ -4250,7 +4401,11 @@
   function startZombieRun(opts) {
     opts = opts || {};
     lastMode = 'zombie';
-    startArena({ seed: opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647), online: false });
+    var onlineRun = !!(opts.online && NET && NET.isOnline());
+    startArena({
+      seed: opts.seed != null ? opts.seed : Math.floor(Math.random() * 2147483647),
+      online: onlineRun
+    });
     ARENA.practice = false;
     BR.solo = false;
     BR.bots = 0;
@@ -4279,6 +4434,7 @@
     ZW.nextSpawn = 0;
     ZW.batch = 0;
     ZW.lastLabel = '';
+    ZW.authority = isAuthority();
 
     // a starting loadout so wave 1 is a fight, not a scramble
     if (SAVE.perk === 'tough') { S.maxHp = 125; S.hp = 125; }
@@ -4315,6 +4471,9 @@
     sfx('wave');
     playMusic('battle');
     paintZombieHud(true);
+    if (NET && NET.isOnline() && NET.isHost()) {
+      netEvent({ t: 'wave', n: ZW.wave, c: ZW.pending, boss: boss });
+    }
   }
 
   function endZombieWave() {
@@ -4337,11 +4496,23 @@
     paintZombieHud(true);
     var best = document.getElementById('best-wave');
     if (best) best.textContent = String(Math.max(ZW.best, SAVE.bestWave || 0));
+    if (NET && NET.isOnline() && NET.isHost()) {
+      netEvent({ t: 'wbreak', n: ZW.wave, ms: Z_WAVE_BREAK_MS });
+    }
   }
 
   function updateZombies(dt) {
     if (!ZW.active || !S.zombie || ARENA.over) return;
     var now = performance.now();
+    ZW.authority = isAuthority();
+
+    // A guest in a co-op room never invents waves: the host announces them
+    // ('wave' / 'wbreak' / 'zspawn') and snapshots keep positions in step.
+    if (!ZW.authority) {
+      ZW.alive = countZombies();
+      paintZombieHud();
+      return;
+    }
 
     if (ZW.state === 'break') {
       if (now >= ZW.breakUntil) startZombieWave();
@@ -5168,15 +5339,15 @@
     }
   }
 
-  // ---------------------------------------------------------- lobby wiring
+  // ---------------------------------------------------------- lobby <-> game bridge
+  // The lobby itself lives in lobby.js (Supabase auth, friends, rooms).
+  // This block only exposes the game-side actions the lobby calls.
   var LOBBY = {
     name: '', color: '#f2c14e', code: '', role: 'create',
     mode: 'coop', cap: 4, busy: false, err: '', wantPlay: false
   };
   var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
   var CAP_CHOICES = [2, 3, 4, 5, 6, 7, 8, 9, 10];
-
-  function lobbyEl(id) { return document.getElementById(id); }
 
   function inRoom() {
     return !!(LOBBY.code && NET && NET.isOnline());
@@ -5186,174 +5357,9 @@
     return (NET && NET.roomMode === 'br') || LOBBY.mode === 'br';
   }
 
-  function paintCapPicker() {
-    var box = lobbyEl('cap-picker');
-    if (!box) return;
-    box.innerHTML = '';
-    CAP_CHOICES.forEach(function (n) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'cap-btn' + (n === LOBBY.cap ? ' active' : '');
-      b.textContent = String(n);
-      b.addEventListener('click', function () {
-        LOBBY.cap = n;
-        if (inRoom() && NET.isHost()) NET.setRoomMode(LOBBY.mode, n);
-        paintCapPicker();
-        paintLobby();
-      });
-      box.appendChild(b);
-    });
-  }
-
-  function paintOpenRooms() {
-    var box = lobbyEl('open-rooms');
-    if (!box || !NET) return;
-    var rooms = NET.roomList().filter(function (r) {
-      return r.code !== LOBBY.code && r.n < r.cap;
-    });
-    if (!rooms.length) {
-      box.innerHTML = '<p class="rooms-empty">Hazırda açıq otaq yoxdur. Otaq yarat və ya bir az sonra yenilə.</p>';
-      return;
-    }
-    box.innerHTML = '';
-    rooms.forEach(function (r) {
-      var row = document.createElement('div');
-      row.className = 'room-row';
-      row.innerHTML =
-        '<span class="rmode ' + (r.mode === 'br' ? 'br' : 'coop') + '">' +
-        (r.mode === 'br' ? 'Səhra' : 'Labirint') + '</span>' +
-        '<span class="rcode">' + esc(r.code) + '</span>' +
-        '<span class="rhost">' + esc(r.name) + '</span>' +
-        '<span class="rnum' + (r.n >= r.cap ? ' full' : '') + '">' + r.n + '/' + r.cap + '</span>';
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'rjoin';
-      btn.textContent = 'QOŞUL';
-      btn.disabled = r.n >= r.cap || LOBBY.busy;
-      btn.addEventListener('click', function () {
-        joinWithCode(r.code, r.mode, r.cap);
-      });
-      row.appendChild(btn);
-      box.appendChild(row);
-    });
-  }
-
-  function paintLobby() {
-    var nameInput = lobbyEl('lobby-name');
-    if (nameInput && nameInput.value !== LOBBY.name) nameInput.value = LOBBY.name;
-
-    var sw = lobbyEl('lobby-swatches');
-    if (sw) {
-      sw.innerHTML = '';
-      PALETTE.forEach(function (col, i) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'swatch' + (col === LOBBY.color ? ' active' : '');
-        b.style.background = col;
-        b.setAttribute('aria-label', 'Rəng ' + (i + 1));
-        b.addEventListener('click', function () {
-          LOBBY.color = col;
-          if (NET && NET.isOnline()) NET.updatePresence({ color: col });
-          paintLobby();
-        });
-        sw.appendChild(b);
-      });
-    }
-
-    var live = inRoom();
-    setText('lobby-code', LOBBY.code || '------');
-    setText('room-code-live', LOBBY.code || '------');
-    var hint = lobbyEl('room-ready-hint');
-    if (hint) {
-      hint.textContent = live
-        ? (NET.playerCount() > 1
-          ? NET.playerCount() + ' oyunçu hazırdır. Başlat düyməsi hamını eyni vaxtda oyuna salır.'
-          : 'Dostların bu kodu daxil edib qoşula bilər.')
-        : '';
-    }
-
-    var stat = lobbyEl('lobby-status');
-    if (stat) {
-      if (LOBBY.err) { stat.textContent = LOBBY.err; stat.className = 'lobby-status err'; }
-      else if (LOBBY.busy) { stat.textContent = 'Qoşulur...'; stat.className = 'lobby-status busy'; }
-      else if (live) {
-        var n = NET.playerCount();
-        var capn = NET.squadCap();
-        stat.textContent = n + '/' + capn + ' oyunçu · ' + (roomIsBR() ? 'səhra döyüşü' : 'labirint') +
-          (NET.isHost() ? ' · sən hostsan' : '');
-        stat.className = 'lobby-status ok';
-      } else {
-        stat.textContent = '';
-        stat.className = 'lobby-status';
-      }
-    }
-
-    var list = lobbyEl('lobby-players');
-    if (list) {
-      list.innerHTML = '';
-      if (live) {
-        var me = document.createElement('div');
-        me.className = 'lobby-player';
-        me.innerHTML = '<i style="background:' + esc(LOBBY.color) + '"></i><b>' + esc(NET.name) + '</b><span>sən</span>';
-        list.appendChild(me);
-        NET.peerList().forEach(function (p) {
-          var d = document.createElement('div');
-          d.className = 'lobby-player';
-          d.innerHTML = '<i style="background:' + esc(p.color) + '"></i><b>' + esc(p.name) + '</b><span></span>';
-          list.appendChild(d);
-        });
-      }
-    }
-
-    var joiner = lobbyEl('join-controls');
-    var creator = lobbyEl('create-controls');
-    var ready = lobbyEl('room-ready');
-    var playBtn = lobbyEl('btn-play-room');
-    var startBtn = lobbyEl('btn-start');
-    var soloBr = lobbyEl('btn-solo-br');
-    var capRow = lobbyEl('cap-row');
-
-    if (ready) ready.classList.toggle('hidden', !live);
-    if (playBtn) {
-      playBtn.textContent = live && NET.playerCount() > 1
-        ? ('BAŞLA (' + NET.playerCount() + ' NƏFƏR)') : 'BAŞLA';
-    }
-    if (startBtn) startBtn.textContent = live ? 'TƏK OYNA (otaqdan çıx)' : 'TƏK OYNA';
-    if (soloBr) soloBr.classList.toggle('hidden', live);
-
-    // the mode/cap picker only matters while creating
-    if (capRow) {
-      capRow.classList.toggle('hidden', live || LOBBY.role !== 'create');
-      var lbl = capRow.querySelector('.cap-label');
-      if (lbl) lbl.textContent = LOBBY.mode === 'br' ? 'Oyunçu sayı (2-10)' : 'Komanda sayı';
-    }
-
-    var modeTabs = document.querySelector('.mode-tabs');
-    var roleTabs = document.querySelector('.role-tabs');
-    if (modeTabs) modeTabs.classList.toggle('hidden', live);
-    if (roleTabs) roleTabs.classList.toggle('hidden', live);
-    if (modeTabs) {
-      var tc = lobbyEl('tab-coop'), tb = lobbyEl('tab-br');
-      if (tc) tc.classList.toggle('active', LOBBY.mode !== 'br');
-      if (tb) tb.classList.toggle('active', LOBBY.mode === 'br');
-    }
-    if (roleTabs) {
-      var tcr = lobbyEl('tab-create'), tjn = lobbyEl('tab-join');
-      if (tcr) tcr.classList.toggle('active', LOBBY.role === 'create');
-      if (tjn) tjn.classList.toggle('active', LOBBY.role === 'join');
-    }
-    if (joiner) joiner.classList.toggle('active', !live && LOBBY.role === 'join');
-    if (creator) creator.classList.toggle('active', !live && LOBBY.role === 'create');
-    if (creator) creator.classList.toggle('hidden', live);
-    if (joiner) joiner.classList.toggle('hidden', live);
-
-    paintCapPicker();
-    paintOpenRooms();
-  }
-
   function safeName(raw) {
     var s = String(raw || '').replace(/[<>&"'`]/g, '').trim().slice(0, 14);
-    return s || ('Oyunçu' + (1 + Math.floor(Math.random() * 99)));
+    return s || ('Oyuncu' + (1 + Math.floor(Math.random() * 99)));
   }
 
   function lobbyProfile() {
@@ -5372,60 +5378,6 @@
   function watchRooms(on) {
     if (!NET) return;
     NET.watchRooms(on);
-    if (on) {
-      // rooms are advertising on a topic we only just subscribed to; ask once
-      paintOpenRooms();
-      setTimeout(function () { if (NET) { NET.watchRooms(true); paintOpenRooms(); } }, 900);
-    }
-  }
-
-  function doCreateRoom() {
-    if (!NET || !NET.supported) { LOBBY.err = 'Bu brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
-    LOBBY.busy = true; LOBBY.err = ''; LOBBY.code = ''; paintLobby();
-    NET.createRoom(lobbyProfile(), { mode: LOBBY.mode, cap: LOBBY.cap }).then(function (code) {
-      LOBBY.busy = false;
-      LOBBY.code = code;
-      LOBBY.role = 'create';
-      pendingWorld = null;
-      paintLobby();
-      updateParty();
-      flashPrompt('Otaq kodu: ' + code, 3000);
-    }).catch(function (e) {
-      LOBBY.busy = false;
-      LOBBY.err = (e && e.message) || 'Otaq yaradıla bilmədi';
-      LOBBY.code = '';
-      paintLobby();
-    });
-  }
-
-  function joinWithCode(code, mode, cap) {
-    code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (!NET || !NET.supported) { LOBBY.err = 'Bu brauzer WebSocket dəstəkləmir'; paintLobby(); return; }
-    if (code.length !== 6) { LOBBY.err = 'Kod 6 simvol olmalıdır'; paintLobby(); return; }
-    LOBBY.busy = true; LOBBY.err = ''; paintLobby();
-    NET.joinRoom(code, lobbyProfile(), { mode: mode || LOBBY.mode, cap: cap || LOBBY.cap }).then(function (real) {
-      LOBBY.busy = false;
-      LOBBY.code = real;
-      LOBBY.role = 'join';
-      LOBBY.mode = NET.roomMode;
-      LOBBY.cap = NET.squadCap();
-      pendingWorld = null;
-      watchRooms(false);
-      paintLobby();
-      updateParty();
-      // ask the host for the live floor so we land on the same one
-      setTimeout(function () { if (NET) { NET.requestSnapshot(); broadcastWorldRequest(); } }, 400);
-    }).catch(function (e) {
-      LOBBY.busy = false;
-      LOBBY.err = (e && e.message) || 'Otağa qoşulmadı';
-      LOBBY.code = '';
-      paintLobby();
-    });
-  }
-
-  function doJoinRoom() {
-    var inp = lobbyEl('lobby-code-input');
-    joinWithCode(inp ? inp.value : '', LOBBY.mode, LOBBY.cap);
   }
 
   // Ask whoever is authoritative for the live floor number.
@@ -5434,23 +5386,10 @@
     NET.sendEv({ t: 'wreq', i: NET.selfId });
   }
 
-  function doLeaveRoom() {
-    if (NET) NET.leave();
-    LOBBY.code = '';
-    LOBBY.err = '';
-    pendingWorld = null;
-    remotes = {};
-    watchRooms(true);
-    paintLobby();
-    updateParty();
-  }
-
-  // Everyone in a room must drop in together: the host announces the start and
-  // each client builds the same world from the room code.
   function roomStartPayload() {
     return {
       t: 'start',
-      mode: NET.roomMode === 'br' ? 'br' : 'coop',
+      mode: NET.roomMode === 'br' ? 'br' : (NET.roomMode === 'zombie' ? 'zombie' : 'coop'),
       seed: roomSeedFrom(LOBBY.code),
       lv: (pendingWorld && pendingWorld.level) ? pendingWorld.level : 1,
       cap: NET.squadCap()
@@ -5458,16 +5397,14 @@
   }
 
   function beginRoomWorld(p) {
-    if (p.mode === 'br') {
-      startArena({ seed: p.seed, online: true });
-    } else {
-      startGame({ seed: p.seed, level: p.lv || 1 });
-    }
+    if (p.mode === 'br') startArena({ seed: p.seed, online: true });
+    else if (p.mode === 'zombie') startZombieRun({ seed: p.seed, online: true });
+    else startGame({ seed: p.seed, level: p.lv || 1 });
   }
 
   function playRoomGame() {
-    if (!inRoom()) return;
-    if (NET.roomMode === 'br' && NET.playerCount() > NET.squadCap()) {
+    if (!inRoom()) { flashPrompt('Əvvəlcə otağa qoşul', 1800); return; }
+    if (NET.roomMode !== 'coop' && NET.playerCount() > NET.squadCap()) {
       flashPrompt('Otaq doludur (' + NET.squadCap() + ' nəfər)', 2200);
       return;
     }
@@ -5482,92 +5419,146 @@
   }
 
   function playSolo() {
-    // True solo: never inherit a room, always a fresh random dungeon.
     lastMode = 'dungeon';
     stopZombieRun();
-    if (inRoom()) doLeaveRoom();
+    if (inRoom()) zsLeaveRoom();
     startGame({ seed: Math.floor(Math.random() * 2147483647), level: 1 });
   }
 
   function playSoloArena() {
-    if (inRoom()) doLeaveRoom();
-    startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
+    lastMode = 'br';
+    stopZombieRun();
+    if (inRoom()) zsLeaveRoom();
+    startBrSolo();
   }
 
-  function wireLobby() {
-    var nameInput = lobbyEl('lobby-name');
-    if (nameInput) {
-      nameInput.addEventListener('input', function () {
-        LOBBY.name = nameInput.value;
-        if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name) });
-      });
-    }
-
-    var tabCoop = lobbyEl('tab-coop');
-    var tabBr = lobbyEl('tab-br');
-    if (tabCoop) tabCoop.addEventListener('click', function () {
-      LOBBY.mode = 'coop';
-      if (LOBBY.cap > 4) LOBBY.cap = 4;
-      paintLobby();
-    });
-    if (tabBr) tabBr.addEventListener('click', function () {
-      LOBBY.mode = 'br';
-      if (LOBBY.cap < 2) LOBBY.cap = 8;
-      LOBBY.cap = 8;
-      paintLobby();
-    });
-
-    var tabCreate = lobbyEl('tab-create');
-    var tabJoin = lobbyEl('tab-join');
-    if (tabCreate) tabCreate.addEventListener('click', function () { LOBBY.role = 'create'; paintLobby(); });
-    if (tabJoin) tabJoin.addEventListener('click', function () { LOBBY.role = 'join'; paintLobby(); });
-
-    var btnCreate = lobbyEl('btn-create');
-    if (btnCreate) btnCreate.addEventListener('click', doCreateRoom);
-    var btnJoin = lobbyEl('btn-join');
-    if (btnJoin) btnJoin.addEventListener('click', doJoinRoom);
-    var btnLeave = lobbyEl('btn-leave');
-    if (btnLeave) btnLeave.addEventListener('click', doLeaveRoom);
-    var btnPlay = lobbyEl('btn-play-room');
-    if (btnPlay) btnPlay.addEventListener('click', playRoomGame);
-    var btnRefresh = lobbyEl('btn-refresh-rooms');
-    if (btnRefresh) btnRefresh.addEventListener('click', function () {
-      watchRooms(true);
-      paintOpenRooms();
-      flashPrompt('Otaq siyahısı yeniləndi', 1200);
-    });
-
-    var codeInput = lobbyEl('lobby-code-input');
-    if (codeInput) {
-      codeInput.addEventListener('input', function () {
-        var v = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-        if (codeInput.value !== v) codeInput.value = v;
-      });
-      codeInput.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') doJoinRoom();
-      });
-    }
-    function copyCode() {
-      if (!LOBBY.code) { flashPrompt('Əvvəlcə otaq yarat', 1600); return; }
-      var text = LOBBY.code;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          flashPrompt('Kod kopyalandı: ' + text, 1600);
-        }).catch(function () { flashPrompt('Kod: ' + text, 2600); });
-      } else {
-        flashPrompt('Kod: ' + text, 2600);
-      }
-    }
-    var copyBtn = lobbyEl('btn-copy-code');
-    if (copyBtn) copyBtn.addEventListener('click', copyCode);
-    var copyBtnLive = lobbyEl('btn-copy-code-live');
-    if (copyBtnLive) copyBtnLive.addEventListener('click', copyCode);
-    var leaveLive = lobbyEl('btn-leave-live');
-    if (leaveLive) leaveLive.addEventListener('click', doLeaveRoom);
-    paintCapPicker();
-    paintLobby();
+  function playSoloZombie() {
+    if (inRoom()) zsLeaveRoom();
+    startZombieRun({ online: false, seed: Math.floor(Math.random() * 2147483647) });
   }
 
+  function zsStartSolo(mode) {
+    if (mode === 'br') playSoloArena();
+    else if (mode === 'dungeon') playSolo();
+    else playSoloZombie();
+  }
+
+  // ---- room lifecycle (MQTT transport kept, codes now come from Supabase) ----
+  function zsCreateRoom(opts) {
+    opts = opts || {};
+    if (!NET || !NET.supported) return Promise.reject(new Error('Bu brauzer WebSocket dəstəkləmir'));
+    LOBBY.busy = true; LOBBY.err = '';
+    LOBBY.mode = opts.mode || LOBBY.mode;
+    LOBBY.cap = opts.cap || LOBBY.cap;
+    var code = opts.code || null;
+    if (!code) {
+      var alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      code = '';
+      for (var i = 0; i < 6; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    return NET.createRoom(lobbyProfile(), { mode: LOBBY.mode, cap: LOBBY.cap, code: code })
+      .then(function (real) {
+        LOBBY.busy = false;
+        LOBBY.code = real;
+        LOBBY.role = 'create';
+        pendingWorld = null;
+        updateParty();
+        return real;
+      })
+      .catch(function (e) {
+        LOBBY.busy = false;
+        LOBBY.err = (e && e.message) || 'Otaq yaradıla bilmədi';
+        LOBBY.code = '';
+        throw e;
+      });
+  }
+
+  function zsJoinRoom(code, mode, cap) {
+    code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!NET || !NET.supported) return Promise.reject(new Error('Bu brauzer WebSocket dəstəkləmir'));
+    if (code.length !== 6) return Promise.reject(new Error('Kod 6 simvol olmalıdır'));
+    LOBBY.busy = true; LOBBY.err = '';
+    return NET.joinRoom(code, lobbyProfile(), { mode: mode || LOBBY.mode, cap: cap || LOBBY.cap })
+      .then(function (real) {
+        LOBBY.busy = false;
+        LOBBY.code = real;
+        LOBBY.role = 'join';
+        LOBBY.mode = NET.roomMode;
+        LOBBY.cap = NET.squadCap();
+        pendingWorld = null;
+        watchRooms(false);
+        updateParty();
+        setTimeout(function () { if (NET) { NET.requestSnapshot(); broadcastWorldRequest(); } }, 400);
+        return real;
+      })
+      .catch(function (e) {
+        LOBBY.busy = false;
+        LOBBY.err = (e && e.message) || 'Otağa qoşulmadı';
+        LOBBY.code = '';
+        throw e;
+      });
+  }
+
+  function zsLeaveRoom() {
+    if (NET) NET.leave();
+    LOBBY.code = '';
+    LOBBY.err = '';
+    LOBBY.busy = false;
+    pendingWorld = null;
+    remotes = {};
+    watchRooms(true);
+    updateParty();
+  }
+
+  function zsSetRoomMode(mode, cap) {
+    if (!NET) return;
+    if (LOBBY.cap && !cap) cap = LOBBY.cap;
+    if (NET.isOnline()) NET.setRoomMode(mode, cap);
+    LOBBY.mode = mode;
+    if (cap) LOBBY.cap = cap;
+  }
+
+  function zsSetIdentity(name, color) {
+    LOBBY.name = name || LOBBY.name;
+    LOBBY.color = color || LOBBY.color;
+    if (NET && NET.isOnline()) NET.updatePresence({ name: safeName(LOBBY.name), color: LOBBY.color });
+    NET.name = safeName(LOBBY.name);
+  }
+
+  function zsRoomCode() { return LOBBY.code || ''; }
+  function zsRoomMode() { return NET && NET.isOnline() ? NET.roomMode : LOBBY.mode; }
+  function zsPlayerCount() { return NET ? NET.playerCount() : 1; }
+  function zsSquadCap() { return NET ? NET.squadCap() : LOBBY.cap; }
+  function zsIsHost() { return NET ? NET.isHost() : true; }
+  function zsPeers() { return NET ? NET.peerList() : []; }
+  function zsOpenRooms() { return NET ? NET.roomList() : []; }
+  function zsNetStatus() { return NET ? NET.status : 'offline'; }
+  function zsConnectLobby() { if (NET && NET.connectLobby) NET.connectLobby(); }
+
+  // Called by the lobby when the player leaves a running game back to the menu.
+  function zsBackToMenu() { toMenu(); }
+
+  function zsGameMode() { return lastMode; }
+
+  // Live values the lobby shows in the hero panel
+  function zsSnapshotForLobby() {
+    return {
+      mode: S.mode,
+      skin: SAVE.skin,
+      weapon: SAVE.weapon,
+      perk: SAVE.perk,
+      gold: SAVE.gold,
+      bestWave: Math.max(SAVE.bestWave || 0, ZW.best || 0),
+      inRoom: inRoom(),
+      roomCode: LOBBY.code,
+      roomMode: zsRoomMode(),
+      players: zsPlayerCount(),
+      cap: zsSquadCap(),
+      host: zsIsHost()
+    };
+  }
+
+  // ---------------------------------------------------------- net wiring
   function wireNet() {
     if (!NET) return;
     NET.on('status', function (s) {
@@ -5583,7 +5574,7 @@
         elNetBadge.classList.toggle('hidden', s.status === 'offline');
       }
       if (s.status === 'offline' || s.status === 'error') updateParty();
-      paintLobby();
+      zsLobbyChanged();
     });
     NET.on('roster', function (r) {
       if (r.type === 'join' && r.player) {
@@ -5600,17 +5591,24 @@
           if (maze && (S.mode === 'playing' || S.mode === 'paused')) ensureRemote(id, r.players[id]);
         }
         updateParty();
-        paintLobby();
+        zsLobbyChanged();
       } else if (r.type === 'host') {
         if (r.isHost) addFeed('Sən otağın hostusan', 'level');
+        zsLobbyChanged();
       }
     });
     NET.on('rooms', function () {
-      if (S.mode === 'menu' || S.mode === 'loading') paintOpenRooms();
+      zsLobbyChanged();
     });
     NET.on('pos', onNetPos);
     NET.on('ev', onNetEv);
     NET.on('snap', applySnapshot);
+  }
+
+  function zsLobbyChanged() {
+    if (window.SZLobby && typeof window.SZLobby.refresh === 'function') {
+      try { window.SZLobby.refresh(); } catch (e) { }
+    }
   }
 
   // ---------------------------------------------------------- loop
@@ -6302,7 +6300,7 @@
   function startBrSolo() {
     lastMode = 'br';
     stopZombieRun();
-    if (inRoom()) doLeaveRoom();
+    if (inRoom()) zsLeaveRoom();
     startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
     ARENA.practice = false;
     BR.solo = true;
@@ -6499,11 +6497,11 @@
   function boot() {
     resize();
     bootWiring();
-    wireLobby();
     wireNet();
-    LOBBY.name = 'Oyunçu' + (1 + Math.floor(Math.random() * 99));
+    LOBBY.name = 'Oyuncu' + (1 + Math.floor(Math.random() * 99));
     LOBBY.color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
-    paintLobby();
+    if (NET && NET.name) NET.name = LOBBY.name;
+    zsLobbyChanged();
     if (NET && NET.connectLobby) setTimeout(function () { NET.connectLobby(); }, 300);
 
     var srcs = [
@@ -6651,6 +6649,135 @@
     console.log(line);
     return { fail: fail, results: out };
   }
+
+  // ---------------------------------------------------------- player settings
+  // These are the switches the AYARLAR panel drives. They persist locally so a
+  // returning player keeps the same feel for the game.
+  var SETTINGS_KEY = 'sonzona.settings.v1';
+  var SET = {
+    music: true, sfx: true, volume: 70,
+    aim: true, autofire: true, touch: true,
+    shake: true, lowfx: false,
+    difficulty: 'normal'
+  };
+  // aim assist tuning: only ever bends the shot inside a narrow cone
+  var AIM = { assist: true, arc: 0.40, range: 520, pull: 0.88 };
+  var DIFFICULTY = {
+    easy:   { hp: 0.80, dmg: 0.75, step: 1.15, spawn: 1.15 },
+    normal: { hp: 1.00, dmg: 1.00, step: 1.00, spawn: 1.00 },
+    hard:   { hp: 1.30, dmg: 1.25, step: 0.90, spawn: 0.88 }
+  };
+
+  function loadSettings() {
+    try {
+      var raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== 'object') return;
+      ['music', 'sfx', 'aim', 'autofire', 'touch', 'shake', 'lowfx'].forEach(function (k) {
+        if (typeof o[k] === 'boolean') SET[k] = o[k];
+      });
+      if (typeof o.volume === 'number') SET.volume = clamp(Math.round(o.volume), 0, 100);
+      if (DIFFICULTY[o.difficulty]) SET.difficulty = o.difficulty;
+    } catch (e) { /* a broken settings blob must never block boot */ }
+  }
+  function saveSettings() {
+    try { window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(SET)); } catch (e) { }
+  }
+
+  function applySettings() {
+    AIM.assist = !!SET.aim;
+    S.soundOn = !!(SET.music || SET.sfx);
+    MUS.vol = 0.16 * (SET.volume / 70);
+    if (SET.music) {
+      if (SET.sfx === false && S.soundOn) { /* music only: sfx() checks SET.sfx */ }
+    } else {
+      stopMusic();
+    }
+    var vol = document.getElementById('set-volume');
+    if (vol) vol.value = String(SET.volume);
+  }
+
+  function setSetting(key, value) {
+    if (!(key in SET)) return SET;
+    SET[key] = value;
+    saveSettings();
+    applySettings();
+    if (key === 'touch' && elTouch) {
+      elTouch.classList.toggle('hidden', !SET.touch || S.mode !== 'playing');
+    }
+    if (key === 'music' && !SET.music) stopMusic();
+    if (key === 'music' && SET.music && (S.mode === 'menu' || S.mode === 'loading')) playMusic('menu');
+    return SET;
+  }
+
+  function settingsSnapshot() {
+    return {
+      music: SEC(SET.music), sfx: SEC(SET.sfx), volume: SET.volume,
+      aim: SEC(SET.aim), autofire: SEC(SET.autofire), touch: SEC(SET.touch),
+      shake: SEC(SET.shake), lowfx: SEC(SET.lowfx), difficulty: SET.difficulty
+    };
+  }
+  function SEC(v) { return !!v; }
+
+  // sound effects respect their own switch
+  var _sfxBase = sfx;
+  sfx = function (kind) {
+    if (!SET.sfx) return;
+    _sfxBase(kind);
+  };
+
+  // ---------------------------------------------------------- public bridge
+  // lobby.js drives the game through this object only.
+  window.SZGame = {
+    startSolo: zsStartSolo,
+    createRoom: zsCreateRoom,
+    joinRoom: zsJoinRoom,
+    leaveRoom: zsLeaveRoom,
+    playRoom: playRoomGame,
+    setRoomMode: zsSetRoomMode,
+    setIdentity: zsSetIdentity,
+    roomCode: zsRoomCode,
+    roomMode: zsRoomMode,
+    playerCount: zsPlayerCount,
+    squadCap: zsSquadCap,
+    isHost: zsIsHost,
+    peers: zsPeers,
+    openRooms: zsOpenRooms,
+    netStatus: zsNetStatus,
+    connectLobby: zsConnectLobby,
+    backToMenu: zsBackToMenu,
+    gameMode: zsGameMode,
+    snapshot: zsSnapshotForLobby,
+    refreshLobby: zsLobbyChanged,
+    toMenu: toMenu,
+    toggleFullscreen: toggleFullscreen,
+    settings: settingsSnapshot,
+    setSetting: setSetting,
+    applySettings: applySettings,
+    loadSettings: loadSettings,
+    save: function () { return SAVE; },
+    paintWallet: paintWallet,
+    paintHero: paintHeroPreview,
+    playMusic: playMusic,
+    stopMusic: stopMusic,
+    toggleMusic: toggleMusic,
+    setSound: function (on) {
+      var b = document.getElementById('btn-sound');
+      S.soundOn = !!on;
+      if (b) { b.classList.toggle('off', !S.soundOn); b.textContent = S.soundOn ? '♪' : '✕'; }
+      if (S.soundOn) startMusic(); else stopMusic();
+    },
+    isSoundOn: function () { return !!S.soundOn; },
+    heroesImage: function () { return IMG.brHeroes; },
+    skinRow: function (skin) { return (SKINS[skin] || SKINS.miner).row; },
+    skinName: function (skin) { return (SKINS[skin] || SKINS.miner).name; },
+    weaponName: function (w) { return (WEAPONS[w] || {}).name || ''; },
+    perkName: function (perk) { return (PERKS[perk] || {}).name || ''; },
+    syncStats: function () { return { gold: SAVE.gold, bestWave: Math.max(SAVE.bestWave || 0, ZW.best || 0), level: 1 }; },
+    showScreen: showScreen,
+    mode: function () { return S.mode; }
+  };
 
   // debug helpers (?debug=1)
   if (/[?&]debug=1/.test(location.search)) {

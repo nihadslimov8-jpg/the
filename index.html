@@ -8,6 +8,7 @@
 <meta name="description" content="SON ZONA — brauzerdə izometrik sağ qalma oyunu. Sonu gəlməyən zombi dalğaları, battle royale xəritəsi, fırtına halqası, silah yığımı və mağaza." />
 <link rel="icon" type="image/png" href="assets/favicon.png" />
 <link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="lobby.css" />
 </head>
 <body>
 
@@ -73,222 +74,420 @@
 <!-- ======================= LOBBY ======================= -->
 <div id="screen-start" class="screen lobby-screen">
 
+  <div class="lobby-bg" aria-hidden="true"></div>
   <div class="lobby-vignette" aria-hidden="true"></div>
-  <div class="lobby-grain" aria-hidden="true"></div>
 
   <header class="lobby-top">
-    <div class="brand">
-      <svg class="logo-svg" viewBox="0 0 640 178" role="img" aria-label="SON ZONA">
-        <defs>
-          <linearGradient id="lgSteel" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#f4f7fb"/>
-            <stop offset="26%" stop-color="#b9c4d2"/>
-            <stop offset="52%" stop-color="#6d7a8b"/>
-            <stop offset="76%" stop-color="#3a4552"/>
-            <stop offset="100%" stop-color="#1b2229"/>
-          </linearGradient>
-          <linearGradient id="lgEmber" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#fff3c4"/>
-            <stop offset="45%" stop-color="#ffb64a"/>
-            <stop offset="100%" stop-color="#e0561f"/>
-          </linearGradient>
-          <linearGradient id="lgToxic" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#d6ff6a"/>
-            <stop offset="55%" stop-color="#8fe027"/>
-            <stop offset="100%" stop-color="#3f8d12"/>
-          </linearGradient>
-          <filter id="lgGlow" x="-30%" y="-40%" width="160%" height="200%">
-            <feGaussianBlur stdDeviation="9" result="b"/>
-            <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-          </filter>
-        </defs>
-
-        <g opacity="0.85">
-          <ellipse cx="320" cy="92" rx="286" ry="66" fill="none" stroke="#7b3ff2" stroke-width="2" opacity="0.42"/>
-          <ellipse cx="320" cy="92" rx="268" ry="56" fill="none" stroke="#b98cff" stroke-width="1" opacity="0.3" stroke-dasharray="9 13"/>
-        </g>
-
-        <g font-family="'Arial Black','Arial Bold',Impact,Haettenschweiler,sans-serif" font-weight="900" font-size="104" letter-spacing="-1">
-          <text x="322" y="88" text-anchor="middle" fill="#0a0e13" stroke="#0a0e13" stroke-width="15" stroke-linejoin="round">SON</text>
-          <text x="322" y="88" text-anchor="middle" fill="url(#lgSteel)" stroke="#10161d" stroke-width="4" stroke-linejoin="round">SON</text>
-          <text x="322" y="88" text-anchor="middle" fill="none" stroke="url(#lgEmber)" stroke-width="1.6" opacity="0.9">SON</text>
-
-          <text x="322" y="166" text-anchor="middle" fill="#0a0e13" stroke="#0a0e13" stroke-width="15" stroke-linejoin="round">ZONA</text>
-          <text x="322" y="166" text-anchor="middle" fill="url(#lgSteel)" stroke="#10161d" stroke-width="4" stroke-linejoin="round">ZONA</text>
-          <text x="322" y="166" text-anchor="middle" fill="none" stroke="url(#lgEmber)" stroke-width="1.6" opacity="0.9">ZONA</text>
-        </g>
-
-        <g filter="url(#lgGlow)">
-          <circle cx="74" cy="96" r="30" fill="#0d1a08" stroke="url(#lgToxic)" stroke-width="3"/>
-          <g fill="none" stroke="url(#lgToxic)" stroke-width="3.4" stroke-linecap="round">
-            <circle cx="74" cy="96" r="7.4"/>
-            <path d="M74 88.6V72M74 103.4V120M66.2 96H50M81.8 96H98"/>
-            <path d="M68.6 90.6 62 84M79.4 101.4 86 108M79.4 90.6 86 84M68.6 101.4 62 108"/>
-          </g>
-        </g>
-      </svg>
-      <p class="brand-sub">ZOMBİ DALĞALARI · BATTLE ROYALE</p>
+    <!-- kimlik kartı -->
+    <div class="id-card" id="id-card">
+      <div class="id-avatar">
+        <canvas id="id-avatar-canvas" width="120" height="120" aria-hidden="true"></canvas>
+        <span class="id-online-dot" id="id-online-dot" title="Durum"></span>
+      </div>
+      <div class="id-body">
+        <div class="id-line">
+          <b id="id-name">Misafir</b>
+          <span class="id-tag" id="id-handle">#------</span>
+        </div>
+        <div class="id-bar" title="Seviye">
+          <span class="id-bar-fill" id="id-level-fill" style="width:12%"></span>
+          <span class="id-bar-text" id="id-level-text">Seviye 1</span>
+        </div>
+        <div class="id-stats">
+          <span><i class="ic-gold"></i><b id="id-gold">0</b></span>
+          <span><i class="ic-wave"></i><b id="id-best">0</b></span>
+          <button class="id-copy" id="btn-copy-id" type="button" title="ID'yi kopyala">Kopyala</button>
+        </div>
+      </div>
+      <button class="id-switch" id="btn-account" type="button" title="Hesap">⋯</button>
     </div>
 
-    <div class="lobby-top-right">
-      <div class="wallet" id="wallet">
+    <!-- para / Ayarlar -->
+    <div class="top-tools">
+      <div class="wallet" id="wallet" title="Altın">
         <span class="w-coin" aria-hidden="true"></span>
         <b id="wallet-gold">0</b>
-        <span class="w-cap">qızıl</span>
+        <button class="wallet-plus" id="btn-wallet-plus" type="button" aria-label="Altın kazan">+</button>
       </div>
-      <div class="best-chip" title="Ən yüksək dalğa">
-        <span>Rekord</span><b id="best-wave">0</b>
+      <div class="best-chip" title="En yüksek dalga">
+        <span>Rekor</span><b id="best-wave">0</b>
       </div>
-      <button class="icon-btn" id="btn-lobby-sound" title="Musiqi (M)" aria-label="Musiqini aç və ya bağla">♫</button>
+      <button class="tool-btn" id="btn-friends-quick" type="button" title="Arkadaşlar">
+        <span class="tool-ico">☻</span>
+        <span class="tool-badge hidden" id="friends-badge">0</span>
+      </button>
+      <button class="tool-btn" id="btn-lobby-sound" type="button" title="Müzik (M)">♫</button>
+      <button class="tool-btn" id="btn-rules" type="button" title="Kurallar">?</button>
+      <button class="tool-btn" id="btn-settings" type="button" title="Ayarlar">⚙</button>
     </div>
   </header>
 
   <main class="lobby-main">
-    <!-- LEFT: online -->
-    <section class="lobby-card lobby-left" aria-label="Onlayn otaqlar">
+
+    <!-- ==================== SOL: ARKADAŞLAR ==================== -->
+    <section class="lobby-card lobby-left" aria-label="Arkadaşlar">
       <div class="card-head">
-        <h2>ONLAYN</h2>
-        <span id="net-state" class="net-state">bağlanır…</span>
-      </div>
-
-      <div class="name-row">
-        <label class="field">
-          <span>Adın</span>
-          <input id="lobby-name" type="text" maxlength="14" placeholder="Oyunçu" autocomplete="off" />
-        </label>
-        <div class="field swatches-field">
-          <span>Rəng</span>
-          <div id="lobby-swatches" class="swatches"></div>
+        <h2>ARKADAŞLAR</h2>
+        <div class="card-head-tools">
+          <button class="mini-square" id="btn-add-friend" type="button" title="Arkadaş ekle">+</button>
+          <button class="mini-square" id="btn-friends-refresh" type="button" title="Yenile">⟳</button>
         </div>
       </div>
 
-      <div class="lobby-tabs mode-tabs" role="tablist">
-        <button id="tab-coop" class="ltab active" role="tab" type="button">Labirint</button>
-        <button id="tab-br" class="ltab" role="tab" type="button">Battle Royale</button>
+      <div class="net-strip">
+        <span id="net-state" class="net-state off">cevrimdışı</span>
+        <span class="net-sep"></span>
+        <span id="online-count" class="net-count">0 çevrimiçi</span>
       </div>
 
-      <div class="lobby-tabs role-tabs" role="tablist">
-        <button id="tab-create" class="ltab active" role="tab" type="button">Otaq yarat</button>
-        <button id="tab-join" class="ltab" role="tab" type="button">Kodla qoşul</button>
+      <div id="friend-requests" class="friend-requests hidden"></div>
+
+      <div id="friend-list" class="friend-list" role="list">
+        <p class="empty-hint">Henüz arkadaşın yok. <b>+</b> ile kullanıcı adı veya ID ile ekle.</p>
       </div>
 
-      <div id="create-controls" class="lobby-pane active">
-        <div class="cap-row" id="cap-row">
-          <span class="cap-label">Oyunçu sayı</span>
-          <div class="cap-picker" id="cap-picker"></div>
-        </div>
-        <button class="btn-secondary" id="btn-create" type="button">OTAĞI YARAT</button>
-        <div class="code-box">
-          <span class="code-label">Kod</span>
-          <b id="lobby-code">------</b>
-          <button class="mini-btn" id="btn-copy-code" type="button" title="Kodu kopyala">Kopyala</button>
-        </div>
-        <button class="btn-link" id="btn-leave" type="button">Otaqdan çıx</button>
-      </div>
-
-      <div id="join-controls" class="lobby-pane">
-        <label class="field full">
-          <span>6 simvolluq kod</span>
-          <input id="lobby-code-input" type="text" maxlength="6" placeholder="A1B2C3" autocomplete="off" spellcheck="false" />
-        </label>
-        <button class="btn-secondary" id="btn-join" type="button">QOŞUL</button>
-      </div>
-
-      <div id="room-ready" class="room-ready hidden">
-        <div class="code-box room-code-box">
-          <span class="code-label">Otaq kodu</span>
-          <b id="room-code-live">------</b>
-          <button class="mini-btn" id="btn-copy-code-live" type="button" title="Kodu kopyala">Kopyala</button>
-        </div>
-        <button class="btn-primary compact" id="btn-play-room" type="button">BAŞLA</button>
-        <button class="btn-link" id="btn-leave-live" type="button">Otaqdan çıx</button>
-        <p class="room-ready-hint" id="room-ready-hint">Dostların bu kodu daxil edib qoşula bilər.</p>
-      </div>
-
-      <p id="lobby-status" class="lobby-status"></p>
-      <div id="lobby-players" class="lobby-players"></div>
-
-      <div class="open-head">
-        <h3>AÇIQ OTAQLAR</h3>
-        <button class="mini-btn" id="btn-refresh-rooms" type="button">Yenilə</button>
+      <div class="card-head spaced">
+        <h2>AÇIK ODALAR</h2>
+        <button class="mini-square" id="btn-refresh-rooms" type="button" title="Yenile">⟳</button>
       </div>
       <div id="open-rooms" class="rooms-list">
-        <p class="rooms-empty">Hazırda açıq otaq yoxdur.</p>
+        <p class="rooms-empty">Şu anda açık oda yok.</p>
       </div>
     </section>
 
-    <!-- CENTER: hero + play -->
+    <!-- ==================== ORTA: KAHRAMAN ==================== -->
     <section class="lobby-center" aria-label="Oyun seçimi">
       <div class="hero-stage">
+        <div class="hero-glow" aria-hidden="true"></div>
         <div class="hero-ring" aria-hidden="true"></div>
-        <canvas id="hero-preview" width="460" height="460" aria-label="Oyunçu personajı"></canvas>
-        <div class="hero-tag" id="hero-name">MADƏNÇİ</div>
+        <canvas id="hero-preview" width="460" height="460" aria-label="Oyuncu karakteri"></canvas>
+        <div class="hero-tag" id="hero-name">MADENCI</div>
+        <div class="hero-loadout" id="hero-loadout"></div>
       </div>
 
       <div class="stage-actions">
-        <button class="btn-play primary-mode" id="btn-zombie" type="button">
-          <span class="play-ico">☣</span>
-          <span class="play-txt"><b>ZOMBİ DALĞALARI</b><em>Sonsuz dalğalar · sağ qal</em></span>
-        </button>
-
-        <div class="stage-row">
-          <button class="btn-mode br" id="btn-start" type="button">
-            <span class="m-ico">◈</span>
-            <b><span id="play-label">BATTLE ROYALE</span></b>
-            <em>12 oyunçu · fırtına</em>
+        <div class="mode-chips" role="tablist" aria-label="Mod seçimi">
+          <button class="mode-chip active" id="chip-zombie" data-mode="zombie" type="button">
+            <span class="chip-ico">☣</span><b>ZOMBİ</b><em>Dalgalar</em>
           </button>
-          <button class="btn-mode" id="btn-solo-br" type="button">
-            <span class="m-ico">✜</span>
-            <b>LABİRİNT</b>
-            <em>Tək / Ko-op</em>
+          <button class="mode-chip" id="chip-br" data-mode="br" type="button">
+            <span class="chip-ico">◈</span><b>BATTLE ROYALE</b><em>12 oyuncu</em>
           </button>
-          <button class="btn-mode shop" id="btn-shop" type="button">
-            <span class="m-ico">▤</span>
-            <b>MAĞAZA</b>
-            <em id="shop-badge">0</em>
+          <button class="mode-chip" id="chip-dungeon" data-mode="dungeon" type="button">
+            <span class="chip-ico">✜</span><b>LABİRENT</b><em>Tek / Koop</em>
           </button>
         </div>
+
+        <div class="stage-row">
+          <button class="btn-mode soft" id="btn-solo" type="button">
+            <span class="m-ico">▶</span><b>TEK OYNA</b><em id="solo-sub">Zombi dalgaları</em>
+          </button>
+          <button class="btn-mode soft" id="btn-room-toggle" type="button">
+            <span class="m-ico">＋</span><b>ODA</b><em>Aç / Katıl</em>
+          </button>
+          <button class="btn-mode shop" id="btn-shop" type="button">
+            <span class="m-ico">▤</span><b>MAĞAZA</b><em id="shop-badge">0</em>
+          </button>
+        </div>
+
+        <button class="btn-play primary-mode" id="btn-play" type="button">
+          <span class="play-ico">⚔</span>
+          <span class="play-txt"><b id="play-label">OYNA</b><em id="play-sub">Zombi dalgaları · arkadaşlarınla</em></span>
+        </button>
       </div>
     </section>
 
-    <!-- RIGHT: intel -->
-    <aside class="lobby-card lobby-right" aria-label="Məlumat">
+    <!-- ==================== SAĞ: ODA / DAVETLER ==================== -->
+    <aside class="lobby-card lobby-right" aria-label="Oda ve davetler">
       <div class="card-head">
-        <h2>QAYDALAR</h2>
+        <h2>ODA</h2>
+        <span class="room-mode-pill" id="room-mode-pill">Zombi</span>
       </div>
-      <ul class="rules">
-        <li><b>Zombi dalğaları:</b> hər dalğa daha güclü gəlir. Dalğa bitəndə can bərpa olunur.</li>
-        <li><b>Fırtına halqası</b> daralır — kənarda qalsan canın azalır.</li>
-        <li>Sandıq, airdrop və zireh yığ. Zireh gülləni udur.</li>
-        <li>Qazandığın qızıl mağazada skin, silah və perk açır.</li>
-      </ul>
+
+      <div id="room-setup" class="room-setup">
+        <div class="setup-row">
+          <span class="setup-label">Mod</span>
+          <div class="setup-modes" id="setup-modes">
+            <button class="mini-chip active" data-mode="zombie" type="button">Zombi</button>
+            <button class="mini-chip" data-mode="br" type="button">Savaş</button>
+            <button class="mini-chip" data-mode="dungeon" type="button">Labirent</button>
+          </div>
+        </div>
+        <div class="setup-row">
+          <span class="setup-label">Kapasite</span>
+          <div class="setup-cap" id="setup-cap"></div>
+        </div>
+        <button class="btn-secondary" id="btn-create" type="button">ODA OLUŞTUR</button>
+        <label class="field full tight">
+          <span>Oda kodun var mı?</span>
+          <div class="join-row">
+            <input id="lobby-code-input" type="text" maxlength="6" placeholder="A1B2C3" autocomplete="off" spellcheck="false" />
+            <button class="mini-btn" id="btn-join" type="button">KATIL</button>
+          </div>
+        </label>
+      </div>
+
+      <div id="room-live" class="room-live hidden">
+        <div class="code-box">
+          <span class="code-label">Oda kodu</span>
+          <b id="room-code-live">------</b>
+          <button class="mini-btn" id="btn-copy-code-live" type="button" title="Kopyala">Kopyala</button>
+        </div>
+        <p class="room-ready-hint" id="room-ready-hint"></p>
+        <div id="lobby-players" class="lobby-players"></div>
+        <button class="btn-primary compact" id="btn-play-room" type="button">BAŞLAT</button>
+        <button class="btn-link" id="btn-leave-live" type="button">Odadan çık</button>
+      </div>
+
+      <p id="lobby-status" class="lobby-status"></p>
 
       <div class="card-head spaced">
-        <h2>İDARƏETMƏ</h2>
+        <h2>DAVETLER</h2>
+        <span class="invite-count" id="invite-count">0</span>
       </div>
-      <div class="keys-grid">
-        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> hərəkət</span>
-        <span><kbd>Space</kbd> vur / at</span>
-        <span><kbd>E</kbd> sandıq aç</span>
-        <span><kbd>Q</kbd> silah dəyiş</span>
-        <span><kbd>1</kbd>–<kbd>5</kbd> silah seç</span>
-        <span><kbd>Esc</kbd> fasilə</span>
-      </div>
-
-      <div class="tip-box">
-        <b>Məsləhət</b>
-        <p>Zombilər küncdən gəlir — kürəyini divara ver və atəş xəttini açıq saxla.</p>
+      <div id="invite-list" class="invite-list">
+        <p class="empty-hint small">Gelen davet yok.</p>
       </div>
     </aside>
   </main>
 
   <footer class="lobby-foot">
-    <span class="foot-note">Son sağ qalan qazanır · qulaqlıq tövsiyə olunur</span>
-    <span class="foot-links">
+    <div class="foot-left">
+      <button class="foot-btn" id="btn-invite-panel" type="button">ARKADAŞ DAVET ET</button>
+      <button class="foot-btn" id="btn-quick-room" type="button">HIZLI ODA</button>
+    </div>
+    <span class="foot-note">Son kalan kazanır</span>
+    <div class="foot-right">
+      <button class="foot-btn" id="btn-menu-help" type="button">YARDIM</button>
       <button class="foot-btn" id="btn-fullscreen" type="button">TAM EKRAN</button>
-      <button class="foot-btn" id="btn-menu-help" type="button">KÖMƏK</button>
-    </span>
+    </div>
   </footer>
+</div>
+
+<!-- ======================= AUTH (giriş / kayıt) ======================= -->
+<div id="screen-auth" class="screen screen-blur hidden">
+  <div class="screen-inner narrow auth-panel">
+    <h2 class="panel-title accent" id="auth-title">GİRİŞ YAP</h2>
+    <p class="panel-sub" id="auth-sub">Arkadaş ekle, oda kur ve birlikte oyna.</p>
+
+    <div class="lobby-tabs auth-tabs" role="tablist">
+      <button class="ltab active" id="tab-login" type="button">Giriş</button>
+      <button class="ltab" id="tab-register" type="button">Kayıt</button>
+    </div>
+
+    <div id="auth-form">
+      <label class="field full">
+        <span>E-posta</span>
+        <input id="auth-email" type="email" autocomplete="email" placeholder="ornek@mail.com" />
+      </label>
+      <label class="field full" id="auth-user-field">
+        <span>Kullanıcı adı</span>
+        <input id="auth-username" type="text" maxlength="16" autocomplete="username" placeholder="oyuncu_adi" />
+      </label>
+      <label class="field full">
+        <span>Şifre</span>
+        <input id="auth-password" type="password" autocomplete="current-password" placeholder="en az 6 karakter" />
+      </label>
+      <p id="auth-msg" class="auth-msg"></p>
+      <button class="btn-primary" id="btn-auth-submit" type="button">GİRİŞ YAP</button>
+      <button class="btn-ghost" id="btn-auth-skip" type="button">Misafir olarak devam et</button>
+      <button class="btn-link" id="btn-auth-reset" type="button">Şifremi unuttum</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= AYARLAR ======================= -->
+<div id="screen-settings" class="screen screen-blur hidden">
+  <div class="screen-inner settings-panel">
+    <header class="shop-head">
+      <div>
+        <h2 class="panel-title accent">AYARLAR</h2>
+        <p class="panel-sub">Ses, görüntü ve oyun ayarları</p>
+      </div>
+      <button class="icon-btn" id="btn-settings-close" type="button" aria-label="Kapat">✕</button>
+    </header>
+
+    <div class="lobby-tabs settings-tabs" role="tablist">
+      <button class="ltab active" data-settings-tab="general" type="button">Genel</button>
+      <button class="ltab" data-settings-tab="audio" type="button">Ses</button>
+      <button class="ltab" data-settings-tab="game" type="button">Oyun</button>
+      <button class="ltab" data-settings-tab="account" type="button">Hesap</button>
+    </div>
+
+    <div class="settings-body">
+      <div class="settings-pane active" data-pane="general">
+        <label class="field full">
+          <span>Kullanıcı adı</span>
+          <input id="set-username" type="text" maxlength="16" autocomplete="off" />
+        </label>
+        <div class="setting-row">
+          <div>
+            <b>Tam ekran</b>
+            <small>Oyunu tam ekranda oyna</small>
+          </div>
+          <button class="switch" id="set-fullscreen" type="button" aria-pressed="false"><span></span></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <b>Ekran sarsıntısı</b>
+            <small>Vuruşlarda kamera titremesi</small>
+          </div>
+          <button class="switch on" id="set-shake" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <b>Düşük grafik</b>
+            <small>Zayıf cihazlarda daha akıcı oyun</small>
+          </div>
+          <button class="switch" id="set-lowfx" type="button" aria-pressed="false"><span></span></button>
+        </div>
+      </div>
+
+      <div class="settings-pane" data-pane="audio">
+        <div class="setting-row">
+          <div>
+            <b>Müzik</b>
+            <small>Menü ve dövüş müziği</small>
+          </div>
+          <button class="switch on" id="set-music" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <b>Ses efektleri</b>
+            <small>Silah ve çevre sesleri</small>
+          </div>
+          <button class="switch on" id="set-sfx" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <label class="field full">
+          <span>Ses seviyesi</span>
+          <input id="set-volume" type="range" min="0" max="100" value="70" class="range" />
+        </label>
+      </div>
+
+      <div class="settings-pane" data-pane="game">
+        <label class="field full">
+          <span>Zorluk</span>
+          <select id="set-difficulty" class="select">
+            <option value="easy">Kolay</option>
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Zor</option>
+          </select>
+        </label>
+        <div class="setting-row">
+          <div>
+            <b>Nişan yardımı</b>
+            <small>İsabet oranını artırır</small>
+          </div>
+          <button class="switch on" id="set-aim" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <b>Otomatik ateş</b>
+            <small>Tuşu basılı tutunca seri ateş</small>
+          </div>
+          <button class="switch on" id="set-autofire" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <b>Dokunmatik kontrol</b>
+            <small>Mobil için ekran tuşları</small>
+          </div>
+          <button class="switch on" id="set-touch" type="button" aria-pressed="true"><span></span></button>
+        </div>
+        <button class="btn-ghost" id="btn-open-rules" type="button">Kuralları göster</button>
+      </div>
+
+      <div class="settings-pane" data-pane="account">
+        <div class="account-box" id="account-box">
+          <div class="account-line"><span>Durum</span><b id="acc-status">Giriş yapılmadı</b></div>
+          <div class="account-line"><span>E-posta</span><b id="acc-email">—</b></div>
+          <div class="account-line"><span>Kullanıcı adı</span><b id="acc-username">—</b></div>
+          <div class="account-line"><span>ID</span><b id="acc-id">—</b></div>
+        </div>
+        <button class="btn-secondary" id="btn-acc-login" type="button">GİRİŞ / KAYIT</button>
+        <button class="btn-ghost" id="btn-acc-logout" type="button">Çikiş yap</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= KURALLAR ======================= -->
+<div id="screen-rules" class="screen screen-blur hidden">
+  <div class="screen-inner rules-panel">
+    <header class="shop-head">
+      <div>
+        <h2 class="panel-title accent">KURALLAR</h2>
+        <p class="panel-sub">Nasıl oynanır, neye dikkat edilir</p>
+      </div>
+      <button class="icon-btn" id="btn-rules-close" type="button" aria-label="Kapat">✕</button>
+    </header>
+
+    <div class="rules-grid">
+      <article class="rule-card">
+        <h3>Zombi Dalgaları</h3>
+        <ul>
+          <li>Her dalga daha kalabalık, daha güçlü ve daha hızlı gelir.</li>
+          <li>Dalga bitince canın bir kısmı ve mermin yenilenir.</li>
+          <li>Her 5. dalgada <b>dev</b>, her 10. dalgada <b>sürü başı</b> gelir.</li>
+        </ul>
+      </article>
+      <article class="rule-card">
+        <h3>Battle Royale</h3>
+        <ul>
+          <li>Fırtına çemberi daralır, dışarıda canın sürekli azalır.</li>
+          <li>Son kalan oyuncu kazanır.</li>
+          <li>Sandık, hava yardımı ve zırh topla.</li>
+        </ul>
+      </article>
+      <article class="rule-card">
+        <h3>Labirent</h3>
+        <ul>
+          <li>Anahtarı bul, çıkışa ulaş.</li>
+          <li>Arkadaşlarınla aynı haritada ilerleyin.</li>
+          <li>Işık pilini idareli kullan.</li>
+        </ul>
+      </article>
+      <article class="rule-card">
+        <h3>Kontroller</h3>
+        <ul>
+          <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> hareket</li>
+          <li><kbd>Boşluk</kbd> vur / ateş</li>
+          <li><kbd>E</kbd> sandık aç, <kbd>Q</kbd> silah değiştir</li>
+          <li><kbd>1</kbd>–<kbd>5</kbd> silah seç, <kbd>Esc</kbd> duraklat</li>
+        </ul>
+      </article>
+      <article class="rule-card wide">
+        <h3>Çok Oyunculu</h3>
+        <ul>
+          <li><b>Oda oluştur</b> ile kod al, arkadaşların kodu girsin.</li>
+          <li>Arkadaşlarını <b>Davet et</b> ile odaya çağır.</li>
+          <li>Zombi modu dahil tüm modlar çok oyunculu oynanır.</li>
+        </ul>
+      </article>
+    </div>
+
+    <button class="btn-ghost" id="btn-rules-ok" type="button">ANLADIM</button>
+  </div>
+</div>
+
+<!-- ======================= ARKADAŞ EKLE ======================= -->
+<div id="screen-addfriend" class="screen screen-blur hidden">
+  <div class="screen-inner narrow add-panel">
+    <header class="shop-head">
+      <div>
+        <h2 class="panel-title accent">ARKADAŞ EKLE</h2>
+        <p class="panel-sub">Kullanıcı adı veya ID ile ara</p>
+      </div>
+      <button class="icon-btn" id="btn-addfriend-close" type="button" aria-label="Kapat">✕</button>
+    </header>
+    <div class="join-row">
+      <input id="friend-search-input" type="text" maxlength="40" placeholder="kullanıcı adı veya ID" autocomplete="off" spellcheck="false" />
+      <button class="mini-btn" id="btn-friend-search" type="button">ARA</button>
+    </div>
+    <div id="friend-search-results" class="search-results">
+      <p class="empty-hint small">Aramak için en az 2 karakter yaz.</p>
+    </div>
+  </div>
 </div>
 
 <!-- ======================= SHOP ======================= -->
@@ -385,7 +584,10 @@
 
 <div id="loading" class="loading"><span>Yüklənir…</span></div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="cloud.js"></script>
 <script src="net.js"></script>
 <script src="game.js"></script>
+<script src="lobby.js"></script>
 </body>
 </html>

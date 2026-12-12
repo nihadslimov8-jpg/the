@@ -1,43 +1,84 @@
-# SON ZONA — Zombi Dalğaları & Battle Royale
+# SON ZONA — Zombi Dalğaları · Battle Royale · Çok Oyunculu
 
-**SON ZONA**, brauzerdə işləyən izometrik sağ qalma oyunudur: sonu gəlməyən zombi
-dalğaları, battle royale xəritəsi, fırtına halqası, mağaza və ko-op labirint rejimi.
-Build addımı yoxdur — saf HTML/CSS/JS + canvas.
+Braküzerdə işləyən izometrik sağ qalma oyunu. Build addımı yoxdur — saf HTML/CSS/JS + canvas,
+statik hostinqdə (GitHub Pages / Render / Cloudflare Pages) birbaşa açılır.
 
 ## Rejimlər
-- **ZOMBİ DALĞALARI** (əsas rejim) — battle royale xəritəsində sonsuz dalğalar.
-  Hər dalğa daha çox, daha güclü və daha sürətli zombi gətirir (4 arxetip:
-  Mədənçi, Çürük, Zirehli, Toksik). Hər 5-ci dalğada **NƏHƏNG** zomib, hər
-  10-cu dalğada hord başçısı gəlir. Dalğa bitəndə qismən can bərpası, güllə və
-  qızıl verilir. Ölüm → dalğa sayı, öldürmə sayı və qızıl ödülü.
-- **BATTLE ROYALE** — 11 bot + sən. Halqa daralır, son sağ qalan qazanır.
-- **LABİRİNT** — açar tap, çıxışa çat (tək və ya ko-op otaq kodu ilə).
+- **ZOMBİ DALĞALARI** — sonsuz dalğalar, 4 zombi arxetipi, hər 5-ci dalğada nəhəng,
+  hər 10-cuda hord başçısı. **Artıq zombi modu çox oyunculu oynanılır.**
+- **BATTLE ROYALE** — 11 bot / onlayn oyunçular, fırtına halqası.
+- **LABİRİNT** — açarı tap, çıxışa çat (tək / ko-op).
 
-## Yeni xüsusiyyətlər
-- **Tam ekran lobby** — PUBG/Free Fire üslubunda 3 sütunlu lobbi: onlayn otaqlar,
-  personaj səhnəsi, qaydalar/idarəetmə. Səhifə heç vaxt scroll olunur (lobby
-  `grid-template-rows: auto 1fr auto` + `overflow: hidden`).
-- **Yeni loqo** — kəskin SVG, "SON ZONA" metal qradient + biohazard nişanı.
-- **Musiqi** — prosessual Web Audio skoru (menyu və döyüş üçün iki mood): bas,
-  arpej, pad və perkussiya; fayl yükləmə yoxdur. ♫ / M düyməsi ilə idarə olunur.
-- **Fırtına halqası**: 6 fazalı daralma, fazaya görə artan ziyan, HUD taymeri.
-- **Airdrop, botlar, POI-lər, mağaza** (4 görünüş, 7 silah, 4 perk), `localStorage`.
-- **Yeni zombi/silah/prop atlasları** `tools/build_assets.py` ilə xam
-  vərəqlərdən avtomatik kəsilir (fon silinir, hücrəyə mərkəzləşdirilir).
+## Lobi 2.0 (yeni)
+Referans şəklə uyğun tam ekran lobi:
+- **Kimlik kartı** (solda yuxarı): avatar, oyunçu adı, `#ID`, səviyyə zolağı, qızıl, rekor,
+  **Kopyala** düyməsi (ID) və `⋯` (hesab).
+- **Sağ yuxarı**: qızıl + `+`, rekor, dostlar (bildiriş nişanı ilə), musiqi, **?** (qaydalar),
+  **⚙ ayarlar**.
+- **Sol sütun**: ARKADAŞLAR (onlayn/oynayan statusu, DAVET / sil), gələn dostluq sorğuları
+  (KABUL/✕), AÇIQ ODALAR.
+- **Orta**: personaj səhnəsi + **mod seçimi** (Zombi / Battle Royale / Labirent),
+  **TEK OYNA**, **ODA**, **MAĞAZA** və böyük **OYNA** düyməsi.
+- **Sağ sütun**: ODA (mod + kapasite + **ODA OLUŞTUR** + kodla **KATIL**), canlı oda paneli,
+  DAVETLER.
+- **Alt bar**: ARKADAŞ DAVET ET, HIZLI ODA, YARDIM, TAM EKRAN.
 
-## URL-lər
-- Layihə: https://github.com/nihadslimov8-jpg/the
-- Statik hostinq: Render / GitHub Pages / Cloudflare Pages (build tələb etmir)
+## Qaydalar və Ayarlar ayrı pəncərələrdə
+- **QURALLAR** (`?`): Zombi / BR / Labirent / Kontroller / Çox oyunculu kartları.
+- **AYARLAR** (`⚙`): tab-lar — **Genel** (ad, tam ekran, ekran sarsıntısı, düşük grafik),
+  **Ses** (musiqi, effektlər, səviyyə), **Oyun** (çətinlik, **nişan yardımı**, avtomatik atəş,
+  toxunmatik idarə, qaydalar düyməsi), **Hesap** (status, e-poçt, ad, ID, çıxış).
+
+## Supabase (tam sistem)
+`sql/supabase_schema.sql` — SQL Editor-də bir dəfə işlədin (idempotentdir):
+- Cədvəllər: `profiles`, `friend_requests`, `friends`, `game_rooms`, `room_players`, `room_invites`.
+- Əlaqələr (FK), unikal indekslər, username/status/online indeksləri.
+- **RLS** bütün cədvəllərdə + `are_friends()` / `is_room_member()` SECURITY DEFINER köməkçiləri.
+- `auth.users` triggeri → avtomatik profil.
+- RPC-lər: `touch_presence`, `sync_stats`, `search_profiles`, `send_friend_request`,
+  `respond_friend_request`, `remove_friend`, `list_friends`, `list_friend_requests`,
+  `create_game_room`, `join_game_room`, `leave_game_room`, `list_open_rooms`,
+  `invite_friend_to_room`, `respond_room_invite`, `list_room_invites`, `list_room_members`,
+  `cleanup_stale_rooms`.
+- Realtime: `friend_requests`, `friends`, `room_invites`, `game_rooms`, `room_players`, `profiles`.
+- Onlayn status = son 70 saniyə heartbeat (25 san-də bir `touch_presence`).
+
+### Vacib: E-poçt təsdiqi
+Supabase layihəsində `mailer_autoconfirm = false`-dır, yəni qeydiyyatdan sonra istifadəçi
+e-poçtundakı linki təsdiqləməlidir. Linkə klikləyən kimi avtomatik giriş olunur.
+İstəsəniz Dashboard → Authentication → Providers → Email → **Confirm email** söndürün.
+
+### Təhlükəsizlik
+Yalnız **publishable** açar (`cloud.js` içindədir) istifadə olunur. `secret` / `service_role`
+açarları **heç bir faylda yoxdur** və brauzer kodunda istifadə edilməməlidir.
+
+## Çox oyunculu texniki qərar
+- Otaq kodu (6 simvol) → hem Supabase `game_rooms` sətri, hem MQTT mövzu prefiksi.
+  Mövcud realtime nəqliyyatı (`net.js`) saxlanıldı, lobi isə Supabase ilə işləyir.
+- Zombi ko-op: **host** sürünü simulyasiya edir; dalğa (`wave`), fasilə (`wbreak`) və
+  doğuş (`zspawn`) hadisələri yayımlanır; snapshots mövqeləri sinxronlaşdırır.
+  Hər oyunçu **öz canını** idarə edir — host `dmg` hadisəsi ilə dişləmə xəbəri göndərir.
+  Zombilər partiyanın **ən yaxın** üzvünü hədəf alır (tək oyunda dəyişiklik yoxdur).
+- BR / Labirent əvvəlki kimi işləyir.
+
+## Oyun balansı dəyişiklikləri
+- **Zombilər yavaşladı**: `step` 330→395, 300→365, 375→445, 340→405 ms; dalğa sürət
+  azalması `max(0.52, 1-0.035n)` → `max(0.72, 1-0.022n)`.
+- **Atış isabeti yaxşılaşdı**: `fireProjectile` artıq 0.55× yayılma istifadə edir +
+  **nişan yardımı** (0.40 rad konus, 520px məsafə, 0.88 çəki) — ayarlardan söndürülə bilər.
+- Tüfəng: 5→6 saçma, yayılma 0.34→0.22, ziyan 2→3, atəş aralığı 700→660 ms.
 
 ## Fayl strukturu
 ```
-index.html            bütün ekranlar (tam ekran lobby, mağaza, fasilə, nəticə)
-styles.css            görünüş (lobbi grid, HUD, mağaza)
-game.js               oyun məntiqi: arena, zombi dalğaları, halqa, musiqi, render
-net.js                MQTT üzərindən multiplayer
-tools/build_assets.py sprite vərəqlərini atlasa çevirir
-assets/               atlaslar (zombies.png, z_items.png, z_props.png, br_*.png)
-assets/raw/           xam AI vərəqləri (build_assets.py üçün giriş)
+index.html      bütün ekranlar (lobi 2.0, auth, ayarlar, qaydalar, mağaza, fasilə, nəticə)
+lobby.css       lobi 2.0 + modal üslubları
+lobby.js        lobi idarəçisi (auth, dostlar, davetlər, otaq, ayarlar)
+cloud.js        Supabase qatı (auth / profil / dost / otaq / presence / realtime)
+net.js          MQTT multiplayer nəqliyyatı
+game.js         oyun məntiqi (arena, zombi dalğaları, halqa, render) + SZGame körpüsü
+styles.css      baza HUD / ekran üslubları
+sql/supabase_schema.sql   tam Supabase sxemi + RLS + RPC + Realtime
+assets/         atlaslar
 ```
 
 ## İdarəetmə
@@ -47,14 +88,15 @@ assets/raw/           xam AI vərəqləri (build_assets.py üçün giriş)
 | Space | vur / at |
 | E | sandıq aç |
 | Q / 1-5 | silah dəyiş |
-| M / ♫ | musiqi |
+| M | musiqi |
 | Esc | fasilə |
 
 ## Test
-`index.html?selftest=1` → konsolda `SELFTEST …` nəticəsi.
-`?autostart=zombie` birbaşa zombi rejimini, `?autostart=arena` BR-i başladır.
-`?debug=1` → `window.__ember` (state, zombies, spawnZombie, teleport…).
+`index.html?selftest=1` → konsolda `SELFTEST …`.
+`?autostart=zombie`, `?autostart=arena`, `?autostart=solo` birbaşa rejim açır.
+`?debug=1` → `window.__ember`.
+Konsolda `window.SZGame` və `window.SZCloud` / `window.SZLobby` əlçatandır.
 
-## Texnologiya
-Canvas 2D, izometrik proyeksiya (HW=64, HH=32), seeded RNG, BFS keçid yoxlaması,
-prosessual Web Audio (səs + musiqi), `localStorage` profil. Backend yoxdur.
+## URL-lər
+- GitHub: https://github.com/nihadslimov8-jpg/the
+- Statik hostinq: Render / GitHub Pages / Cloudflare Pages (build tələb etmir)
