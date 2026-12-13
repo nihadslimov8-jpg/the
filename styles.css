@@ -10,7 +10,7 @@
   --muted: #97a1ab;
   --gold: #f2c14e;
   --gold-hi: #fff0bd;
-  --ember: #ff8a2b;
+  --flame: #ff8a2b;
   --danger: #e2453a;
   --good: #8fd06a;
   --font: 'Segoe UI', 'Trebuchet MS', system-ui, -apple-system, sans-serif;
@@ -233,7 +233,7 @@ html, body {
   display: block;
   font-size: 18px;
   color: var(--gold);
-  text-shadow: 0 0 10px var(--ember);
+  text-shadow: 0 0 10px var(--flame);
   transition: transform .18s ease;
 }
 

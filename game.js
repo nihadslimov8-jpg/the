@@ -1,15 +1,13 @@
 /* ============================================================
-   EMBER LABYRINTH - isometric co-op dungeon crawler
+   SON ZONA — izometrik sağ qalma oyunu (canvas, 2D)
    ------------------------------------------------------------
-   Pure static canvas game + Supabase Realtime co-op (net.js).
-   Every visual comes from the sprite atlases in /assets.
+   Statik oyun məntiqi + Supabase Realtime ko-op (net.js).
+   Bütün vizuallar /assets qovluğundaki atlaslardan gəlir.
 
-   Design notes
-   - Seeded generation: everyone in a room walks the same maze.
-   - The room host simulates the beasts and broadcasts snapshots;
-     every client predicts nothing it cannot verify.
-   - Weapons found in chests replace the old "flashlight only"
-     loop: melee, firearms, flares and fire.
+   Prinsiplər
+   - Toxumlu xəritə: otaqdaki hər oyunçu eyni dünyanı görür.
+   - Otağın host-u canlıları simulyasiya edir və snapshot yayımlayır.
+   - Hər canlı özünəməxsus ov üsulu ilə hərəkət edir.
    ============================================================ */
 (function () {
   'use strict';
@@ -343,7 +341,7 @@
   var S = {
     mode: 'loading', level: 1, hp: 100, maxHp: 100, battery: 100, hasKey: false,
     coins: 0, kills: 0, time: 0, totalTime: 0, soundOn: true,
-    seed: 1, goalEmbers: 0, embers: 0, score: 0,
+    seed: 1, score: 0,
     combo: 0, comboT: 0, dmgBonus: 0, blessings: 0,
     arena: false, zombie: false, armor: 0, zombieKills: 0,
     brWave: 0, brAlive: 0, brWon: false, brStart: 0
@@ -356,7 +354,7 @@
   var wild = [];             // forest that surrounds the ruin
   var shrines = [];          // ziyarətgah: spend gold on a blessing
   var remotes = {};          // id -> remote player sprite state
-  var projectiles = [], particles = [], floats = [], embers = [];
+  var projectiles = [], particles = [], floats = [], motes = [];
   var cam = { x: 0, y: 0 };
   var view = { w: 0, h: 0, dpr: 1, zoom: 1 };
   var lastTs = 0, flicker = 1, invuln = 0, shake = 0, flash = 0;
@@ -764,19 +762,26 @@
       prowler: { step: 400, huntStep: 340, sight: 4.6, hp: 4 },
       charger: { step: 450, huntStep: 355, sight: 3.8, hp: 7 }
     }[type];
-    var hp = cfg.hp * (elite ? 2 : 1);
+    var hp = Math.max(1, Math.round(cfg.hp * (elite ? 2 : 1) * DIFF().hp));
     return {
       uid: uid, type: type, cx: cx, cy: cy,
       fx: cx, fy: cy, ax: cx, ay: cy,
       dir: pick(DIRS), moving: false, t: 0,
-      stepMs: cfg.step, idleStep: cfg.step, huntStep: cfg.huntStep,
+      stepMs: Math.round(cfg.step * DIFF().step),
+      idleStep: Math.round(cfg.step * DIFF().step),
+      huntStep: Math.round(cfg.huntStep * DIFF().step),
       site: cfg.sight * (elite ? 1.25 : 1), hp: hp, maxHp: hp,
       elite: !!elite,
       state: 'idle', wait: 400 + rf() * 900,
       phase: rf() * 100, anim: rf() * 4,
       anchor: { x: cx, y: cy }, patrol: [], pIdx: 0,
-      huntT: 0, lastSeen: null, memory: 0, repathT: 0, restT: 0,
+      huntT: 0, memory: 0, repathT: 0, restT: 0,
       attackCd: 0, strikeT: 0, hitFlash: 0, deadT: 0,
+      // perception: a beast only knows what it has actually noticed. The trail
+      // it follows is a remembered tile, not the hero's live position.
+      senseT: rf() * 260, scent: null, scentT: 0, alert: 0,
+      // a private gait offset so a pack never steps to the hero's rhythm
+      gait: 0.9 + rf() * 0.24,
       tx: cx, ty: cy, rx: cx, ry: cy   // network targets (client mode)
     };
   }
@@ -2549,8 +2554,8 @@
         if (keys[DIRS[i]] && DIRS[i] !== held) { held = DIRS[i]; break; }
       }
     }
-    // weapon auto-fire while holding
-    if (fireHeld && S.mode === 'playing' && !player.moving) doAttack();
+    // weapon auto-fire while holding (settings → Oyun → avtomatik atəş)
+    if (fireHeld && SET.autofire && S.mode === 'playing' && !player.moving) doAttack();
   }
 
   function onArrive() {
@@ -3043,13 +3048,15 @@
     var wx = isoX(m.cx, m.cy), wy = isoY(m.cx, m.cy) - 26;
     floatText('-' + dmg, wx, wy, '#ffd0a0');
     spawnBurst('blood', m.cx, m.cy, 7);
-    // being hit provokes the beast
+    // being hit provokes the beast: it now knows a tile to investigate
     m.memory = Math.max(m.memory, 2400);
-    m.lastSeen = { x: player.cx, y: player.cy };
+    m.scent = { x: player.cx, y: player.cy };
+    m.scentT = performance.now();
+    m.alert = 1;
     if (m.state === 'idle' || m.state === 'search') {
       m.state = 'hunt';
       m.repathT = 0;
-      m.path = pathTo(m.cx, m.cy, player.cx, player.cy);
+      m.path = null;
     }
     if (m.hp <= 0) {
       m.state = 'dead';
@@ -3118,6 +3125,58 @@
     return hasLine({ x: m.cx, y: m.cy }, { x: t.cx, y: t.cy }, maze);
   }
 
+  // ---- perception -------------------------------------------------------
+  // A beast notices the hero on its own clock and remembers a tile, never the
+  // hero's live position. That is what keeps a pack from moving like a mirror:
+  // each hunter notices late or early, walks to where it last sensed you, and
+  // arrives from its own direction.
+  var SENSE_MS = 210;
+
+  function senseTarget(m, tgt, dt) {
+    var vis = monsterCanSee(m, tgt);
+    m.senseT -= dt;
+    if (m.senseT > 0) return vis;
+    m.senseT = SENSE_MS + rf() * 190;
+    if (vis) {
+      m.alert = 1;
+      m.scent = { x: tgt.cx, y: tgt.cy };
+      m.scentT = performance.now();
+      m.memory = m.zombie ? 6000 : 2800;
+    } else if (m.memory > 0) {
+      m.memory -= SENSE_MS + 90;
+      if (m.memory <= 0) { m.scent = null; m.alert = 0; m.path = null; }
+    }
+    return vis;
+  }
+
+  // How often a hunter is willing to reconsider its route. Slower than a hero
+  // step on purpose: the beast commits to a plan and can be outplayed.
+  function huntCadence(m) {
+    if (m.zombie) return 640 + rnd(460);
+    if (m.type === 'charger') return 480 + rnd(300);
+    if (m.type === 'prowler') return 560 + rnd(360);
+    return 700 + rnd(460);
+  }
+
+  // Walk to the remembered tile, but often pick a neighbouring tile instead:
+  // that is how a stalker cuts a corner or a prowler tries to head you off
+  // rather than trailing your exact footprints.
+  function scentGoal(m) {
+    var s = m.scent;
+    if (!s) return null;
+    var cut = m.zombie ? 0.30 : (m.type === 'prowler' ? 0.64 : (m.type === 'charger' ? 0.22 : 0.38));
+    if (rf() < cut) {
+      var opts = [];
+      for (var i = 0; i < 4; i++) {
+        var v = DIRV[DIRS[i]];
+        var gx = s.x + v.x, gy = s.y + v.y;
+        if (walkable(maze, gx, gy)) opts.push({ x: gx, y: gy });
+      }
+      if (opts.length) return opts[rnd(opts.length)];
+    }
+    return { x: s.x, y: s.y };
+  }
+
   // Zombies in a co-op room spread across the whole party: whoever is closest
   // wins, so they never all pile onto the host. Solo keeps the old behaviour.
   function monsterTarget(m) {
@@ -3167,7 +3226,9 @@
     m.cx = nx; m.cy = ny;
     m.moving = true;
     m.t = 0;
-    m.speedMs = speedMs;
+    // Every beast walks on its own rhythm (m.gait), so a pack circling the
+    // hero never steps in lockstep with them or with each other.
+    m.speedMs = Math.max(90, (speedMs || m.idleStep) * (m.gait || 1));
   }
 
   function followPath(m, speedMs) {
@@ -3270,10 +3331,8 @@
         continue;
       }
 
-      var sees = monsterCanSee(m, tgt);
+      var sees = senseTarget(m, tgt, dt);
       if (sees) {
-        m.lastSeen = { x: tgt.cx, y: tgt.cy };
-        m.memory = 2200;
         if (m.type === 'charger') {
           var aligned = (m.cx === tgt.cx || m.cy === tgt.cy);
           if (aligned && m.state !== 'windup' && m.state !== 'dash' && dPlayer <= 8 && dPlayer > 1) {
@@ -3287,34 +3346,32 @@
         if (m.state !== 'hunt' && dPlayer > 1) {
           m.state = 'hunt';
           m.repathT = 0;
-          m.path = pathTo(m.cx, m.cy, tgt.cx, tgt.cy);
+          m.path = null;
         }
-      } else if (m.memory > 0) {
-        m.memory -= dt;
+      } else if (m.memory <= 0) {
+        m.scent = null;
+        m.alert = 0;
       }
 
       if (m.state === 'hunt') {
-        if (sees) {
-          if (dPlayer <= 1) {
-            m.dir = dirBetween(m.cx, m.cy, tgt.cx, tgt.cy);
-            continue;
-          }
-          m.repathT -= dt;
-          if (m.repathT <= 0 || !m.path || !m.path.length) {
-            m.path = pathTo(m.cx, m.cy, tgt.cx, tgt.cy);
-            m.repathT = m.zombie ? 780 : (m.type === 'charger' ? 280 : 520);
-          }
-          followPath(m, m.huntStep);
-        } else {
-          if (m.memory <= 0) {
-            m.state = 'search';
-            m.searchT = 1500;
-            m.path = m.lastSeen ? pathTo(m.cx, m.cy, m.lastSeen.x, m.lastSeen.y) : null;
-            m.lookT = 0;
-          } else if (m.lastSeen) {
-            if (!m.path || !m.path.length) m.path = pathTo(m.cx, m.cy, m.lastSeen.x, m.lastSeen.y);
-            followPath(m, m.huntStep);
-          }
+        // Adjoining the hero: face them and trade blows, never slide onto
+        // their tile. A pack converging this close is the only moment the
+        // beasts ever line up with the hero, and it lasts one beat.
+        if (sees && dPlayer <= 1) {
+          m.dir = dirBetween(m.cx, m.cy, tgt.cx, tgt.cy);
+          m.path = null;
+          continue;
+        }
+        m.repathT -= dt;
+        if (m.repathT <= 0 || !m.path || !m.path.length) {
+          var goal = m.scent ? scentGoal(m) : (sees ? { x: tgt.cx, y: tgt.cy } : null);
+          m.path = goal ? pathTo(m.cx, m.cy, goal.x, goal.y) : null;
+          m.repathT = huntCadence(m);
+        }
+        if (!followPath(m, m.huntStep)) {
+          // no route to the remembered tile: sniff around like a confused animal
+          if (m.scent && m.scentT && performance.now() - m.scentT > 2400) m.scent = null;
+          chooseWander(m);
         }
         continue;
       }
@@ -3423,6 +3480,10 @@
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
       if (m.state === 'dead' || m.state === 'stagger') continue;
+      // A co-op guest owns its own HP, but the host is the only one that
+      // resolves zombie bites — it announces them with a 'dmg' event. Running
+      // the bite locally as well would double every hit.
+      if (m.zombie && !isAuthority()) continue;
       var d = gridDist(m.cx, m.cy, player.cx, player.cy);
       var lunging = (m.state === 'dash' || m.state === 'strike' || m.state === 'windup');
       // A beast that merely shares the tile now gets a beat to be punished
@@ -3435,7 +3496,8 @@
         facing = (m.cx + v.x === player.cx && m.cy + v.y === player.cy);
       }
       if (!facing && !lunging) continue;
-      var hitDmg = m.zombie ? Math.max(3, Math.round(m.zDmg || 6)) : (m.elite ? 22 : 13);
+      var hitDmg = m.zombie ? Math.max(3, Math.round((m.zDmg || 6) * DIFF().dmg))
+        : Math.round((m.elite ? 22 : 13) * DIFF().dmg);
       var hitMsg = m.zombie ? (m.zName + ' səni dişlədi!')
         : (m.type === 'charger' ? 'Zərbə endirdi!' : 'Qaranlıq canlısı!');
       damage(hitDmg, hitMsg);
@@ -3466,7 +3528,14 @@
     else flashPrompt(msg || 'Diqqətli ol!', 1100);
   }
 
-  function cameraShake(v) { shake = Math.max(shake, v); }
+  // Difficulty is a live setting, so every spawn/damage call reads it here
+  // instead of baking numbers in at load time.
+  function DIFF() { return (typeof DIFFICULTY !== 'undefined' && DIFFICULTY[SET.difficulty]) || { hp: 1, dmg: 1, step: 1, spawn: 1 }; }
+
+  function cameraShake(v) {
+    if (SET && SET.shake === false) return;   // settings → ekran sarsıntısı
+    shake = Math.max(shake, v);
+  }
 
   // ---------------------------------------------------------- authority
   // In a room exactly one client simulates the beasts: the host. Everyone else
@@ -3480,7 +3549,7 @@
   // zero negotiation. Solo runs get a random seed.
 
   // ---------------------------------------------------------- multiplayer glue
-  var NET = window.EmberNet || null;
+  var NET = window.SZNet || null;
   var netDirty = false, netPosT = 0, netSnapT = 0, netSlide = 0, netWorldT = 0;
   var lastBroadcast = { x: -1, y: -1, d: '', m: 0 };
   var pendingWorld = null;   // a joiner keeps the host's level/seed until play starts
@@ -3501,7 +3570,9 @@
     if (!elFeed) return;
     var d = document.createElement('div');
     d.className = 'feed-item' + (kind ? ' ' + kind : '');
-    d.textContent = text;
+    // callers may pass a pre-escaped <b> tag for the highlighted name, so the
+    // feed uses innerHTML — every dynamic value in the string is escaped first
+    d.innerHTML = text;
     elFeed.appendChild(d);
     while (elFeed.children.length > 5) elFeed.removeChild(elFeed.firstChild);
     setTimeout(function () {
@@ -4315,7 +4386,7 @@
   function zombieType(i) { return ZOMBIE_TYPES[((i % ZOMBIE_TYPES.length) + ZOMBIE_TYPES.length) % ZOMBIE_TYPES.length]; }
 
   // wave n -> how many walkers, how hard each one hits
-  function zombieWaveSize(n) { return Math.min(9 + n * 4, 38); }
+  function zombieWaveSize(n) { return Math.round(Math.min(9 + n * 4, 38) * DIFF().spawn); }
   function zombieWaveHpMul(n) { return Math.pow(1.135, n - 1); }
   function zombieWaveSpeed(n) { return Math.max(0.72, 1 - (n - 1) * 0.022); }
 
@@ -4360,7 +4431,9 @@
     mons.huntStep = tp.step * 0.82 * zombieWaveSpeed(n) * (brute ? 1.1 : 1);
     mons.state = 'hunt';                 // zombies always know roughly where you are
     mons.memory = 4000;
-    mons.lastSeen = { x: px, y: py };
+    mons.scent = { x: px, y: py };
+    mons.scentT = performance.now();
+    mons.alert = 1;
     mons.dir = dirBetween(cx, cy, px, py);
     mons.anim = rf() * 4;
     monsters.push(mons);
@@ -5197,9 +5270,9 @@
         ph: rf() * 6.28, a: 0.10 + rf() * 0.24
       });
     }
-    embers = [];
+    motes = [];
     for (var e = 0; e < 18; e++) {
-      embers.push({
+      motes.push({
         gx: rf() * cols, gy: rf() * rows,
         z: rf() * 40, life: rf(), sp: 0.3 + rf() * 0.6
       });
@@ -6643,7 +6716,7 @@
     check('arena: beasts can be killed', killed > 0, killed);
 
     // ---- network layer presence
-    check('net: room code generator ready', typeof window.EmberNet === 'object' && window.EmberNet.supported === true);
+    check('net: room code generator ready', typeof window.SZNet === 'object' && window.SZNet.supported === true);
 
     var line = 'SELFTEST ' + (fail === 0 ? 'ALL PASS' : (fail + ' FAILED')) + ' | ' + out.join(' | ');
     console.log(line);
@@ -6781,7 +6854,7 @@
 
   // debug helpers (?debug=1)
   if (/[?&]debug=1/.test(location.search)) {
-    window.__ember = {
+    window.__sz = {
       state: S, net: NET, maze: function () { return maze; }, player: function () { return player; },
       monsters: function () { return monsters; }, chests: function () { return chests; },
       inv: INV, weapons: WEAPONS, start: startGame, arena: function () { return ARENA; },

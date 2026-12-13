@@ -1,4 +1,4 @@
-# SON ZONA — Zombi Dalğaları · Battle Royale · Çok Oyunculu
+# SON ZONA — Zombi Dalğaları · Battle Royale · Çox Oyunçulu
 
 Braküzerdə işləyən izometrik sağ qalma oyunu. Build addımı yoxdur — saf HTML/CSS/JS + canvas,
 statik hostinqdə (GitHub Pages / Render / Cloudflare Pages) birbaşa açılır.
@@ -9,8 +9,8 @@ statik hostinqdə (GitHub Pages / Render / Cloudflare Pages) birbaşa açılır.
 - **BATTLE ROYALE** — 11 bot / onlayn oyunçular, fırtına halqası.
 - **LABİRİNT** — açarı tap, çıxışa çat (tək / ko-op).
 
-## Lobi 2.0 (yeni)
-Referans şəklə uyğun tam ekran lobi:
+## Lobi 2.0
+Tam ekran lobi:
 - **Kimlik kartı** (solda yuxarı): avatar, oyunçu adı, `#ID`, səviyyə zolağı, qızıl, rekor,
   **Kopyala** düyməsi (ID) və `⋯` (hesab).
 - **Sağ yuxarı**: qızıl + `+`, rekor, dostlar (bildiriş nişanı ilə), musiqi, **?** (qaydalar),
@@ -61,6 +61,29 @@ açarları **heç bir faylda yoxdur** və brauzer kodunda istifadə edilməməli
   Zombilər partiyanın **ən yaxın** üzvünü hədəf alır (tək oyunda dəyişiklik yoxdur).
 - BR / Labirent əvvəlki kimi işləyir.
 
+## Düşmən süni intellekti (yenilənmiş)
+Düşmənlər artıq oyunçunun hərəkətlərini güzgü kimi təkrarlamır:
+- **Qavrayış öz saatı ilə işləyir** (`senseTarget`): hər canlı 210–400 ms-də bir
+  oyunçunu *görüb-görmədiyini* yoxlayır. Gec görən canlı bir addım geri qalır.
+- **Yaddaş + qoxu izi**: canlı oyunçunun canlı koordinatını deyil, *xatırladığı*
+  kataklı (`scent`) hədəf alır. Oyunçu qaçandan sonra canlı son görülən yerə gedir.
+- **Kəlmə-kəlmə izləmə yoxdur**: `scentGoal` 22–64% hallarda hədəfin qonşu
+  kataklığını seçir — stalker künc kəsir, prowler qabağını kəsir.
+- **Yenidən yol planlama gecikməsi** (`huntCadence` 480–1160 ms): canlı plana
+  bağlanır, oyunçu onu aldada bilər.
+- **Fərdi ritm** (`m.gait` 0.9–1.14): sürü heç vaxt nə oyunçu ilə, nə də bir-biri
+  ilə eyni tempdə addım atmır.
+- Bitərəf: canlı oyunçunun kataklığına *heç vaxt* girmir — bitişikdə dayanıb
+  zərbə endirir ( əvvəl olduğu kimi "strike" pəncərəsi ).
+
+## Düzəldilmiş xətalar
+- **Dostluq lentində (feed) HTML** düzgün göstərilir (`innerHTML` + `esc()`).
+- **Ko-op qonaqda ikiqat zərər**: host dişləməni `dmg` hadisəsi ilə elan edir,
+  qonaq artıq həm lokaldan, həm hadisədən zərər almır.
+- **Ayarlar həqiqətən tətbiq olunur**: çətinlik (can/zərər/sürət/say),
+  ekran sarsıntısı və avtomatik atəş əvvəl yadda saxlanılırdı, amma oyunda
+  istifadə edilmirdi — indi bağlıdır.
+
 ## Oyun balansı dəyişiklikləri
 - **Zombilər yavaşladı**: `step` 330→395, 300→365, 375→445, 340→405 ms; dalğa sürət
   azalması `max(0.52, 1-0.035n)` → `max(0.72, 1-0.022n)`.
@@ -94,8 +117,8 @@ assets/         atlaslar
 ## Test
 `index.html?selftest=1` → konsolda `SELFTEST …`.
 `?autostart=zombie`, `?autostart=arena`, `?autostart=solo` birbaşa rejim açır.
-`?debug=1` → `window.__ember`.
-Konsolda `window.SZGame` və `window.SZCloud` / `window.SZLobby` əlçatandır.
+`?debug=1` → `window.__sz`.
+Konsolda `window.SZGame`, `window.SZNet`, `window.SZCloud` / `window.SZLobby` əlçatandır.
 
 ## URL-lər
 - GitHub: https://github.com/nihadslimov8-jpg/the

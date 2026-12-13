@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ember-labyrinth
+    name: son-zona
     runtime: static
     staticPublishPath: .
     buildCommand: ""

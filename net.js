@@ -1,5 +1,5 @@
 /* ============================================================
-   Network layer for the game.
+   Şəbəkə qatı — oyunun onlayn nəqliyyatı.
    ------------------------------------------------------------
    Plain static hosting: the browser talks MQTT 3.1.1 over a
    WebSocket straight to a public broker, so there is no backend
@@ -12,8 +12,7 @@
        <ns>/r/<ROOMCODE>/pres    presence heartbeats
        <ns>/rooms/<ROOMCODE>     retained room advert (open rooms)
 
-   The room code is arbitrary but unique enough: 6 chars out of a
-   32-char alphabet that skips look-alikes (I/O/0/1).
+   Otaq kodu 6 simvoldur, oxşar görünən simvollar (I/O/0/1) atılıb.
    ============================================================ */
 (function (global) {
   'use strict';
@@ -23,7 +22,7 @@
     'wss://broker.hivemq.com:8884/mqtt',
     'wss://test.mosquitto.org:8081/mqtt'
   ];
-  var NS = 'emberlb/v1';
+  var NS = 'sonzona/v1';
   var ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   var CODE_LEN = 6;
   var KEEPALIVE = 45;
@@ -243,7 +242,7 @@
 
       ws.onopen = function () {
         self.lastError = null;
-        self._send(connectPacket('emb_' + self.selfId + '_' + randInt(9999)));
+        self._send(connectPacket('sz_' + self.selfId + '_' + randInt(9999)));
       };
       ws.onmessage = function (ev) {
         var raw = ev.data;
@@ -664,5 +663,5 @@
     }
   };
 
-  global.EmberNet = Net;
+  global.SZNet = Net;
 })(window);
