@@ -133,6 +133,28 @@ Düşmənlər artıq oyunçunun hərəkətlərini güzgü kimi təkrarlamır:
   zərbə endirir ( əvvəl olduğu kimi "strike" pəncərəsi ).
 
 ## Düzəldilmiş xətalar
+- **OYUN DONMASI (kritik, həll edildi)**: `game.js`-də `T` adı iki dəfə istifadə
+  olunurdu — tərcümə funksiyası `function T(s)` və tələ sprite cədvəli
+  `var T = { plate: … }`. `var` funksiyanı üzərinə yazdığı üçün hər `T(...)`
+  çağırışı `TypeError: T is not a function` atırdı. Bu, `flashPrompt` /
+  `setText` / `showBanner` içində baş verirdi: atış edəndə (güllə bitəndə),
+  zərər alanda, Esc/pauza basanda `frame()` dövrəsi `requestAnimationFrame`-ə
+  çatmadan qırılırdı → oyun tam donurdu, personaj görünmürdü, heç bir düymə
+  (çıxış daxil) işləmirdi. Tələ cədvəli indi **`TRAPS`** adlanır.
+- **Kadr dövrəsi qorundu**: `frame()` → `frameBody()` + `try/catch`. Gələcəkdə
+  hər hansı alt-sistem xətası olsa belə dövr dayanmır; canvas transformu və
+  `globalAlpha` sıfırlanır ki, yarımçıq kadr ekranı korlamasın.
+- **Personaj divar arxasında görünməz olması (həll edildi)**: izometrik
+  tərtibatda `(cx+1, cy+1)` divarı personajdan iki dərinlik vahidi öndə olduğu
+  üçün ondan sonra çəkilir və `WALL_H` hündürlüyü bütün sprite-ı örtürdü.
+  İndi həmin vəziyyətdə `drawPlayerGhost()` personajı yarımaşəffaf surət kimi
+  yuxarıda yenidən çəkir + hüceyrə konturu göstərir → özünü həmişə görürsən.
+  (Divarlar şəffaf olmur; yalnız personajın surəti üstə çəkilir.)
+- **Divarların içindən keçmə (həll edildi)**: `monsterStep()` əvvəl `walkable()`
+  yoxlamasını YALNIZ onlayn zombi rejimində edirdi. Solo/labirent rejimində
+  köhnəlmiş yol (path) və ya yuvarlaqlaşdırma kənarı canlını daşın içinə
+  sala bilirdi. İndi `walkable()` yoxlaması **bütün rejimlərdə** işləyir;
+  başqa oyunçunun tutduğu hüceyrə ayrıca `blocked` yoxlaması ilə qorunur.
 - **Dostluq lentində (feed) HTML** düzgün göstərilir (`innerHTML` + `esc()`).
 - **Ko-op qonaqda ikiqat zərər**: host dişləməni `dmg` hadisəsi ilə elan edir,
   qonaq artıq həm lokaldan, həm hadisədən zərər almır.
