@@ -20,7 +20,10 @@
   var SUPABASE_KEY = 'sb_publishable_Sms84M_t60lazdhQkyA7NA_GSicIDAo';
 
   var PRESENCE_MS = 25000;      // heartbeat: "onlayn" = son 70 saniyə
-  var POLL_MS = 25000;          // realtime işləməsə də siyahı təzə qalsın
+  var POLL_MS = 12000;          // realtime işləməsə də siyahı təzə qalsın
+  // Dəvətlər və dostluq sorğuları "anlıq" olmalıdır: realtime kanalı düşsə
+  // belə, 3 saniyəlik yüngül sorğu onları qaçılmaz şəkildə çatdırır.
+  var FAST_MS = 3000;
 
   var listeners = {
     auth: [], profile: [], friends: [], requests: [], invites: [],
@@ -36,6 +39,7 @@
     error: null,
     friendsTimer: null,
     pollTimer: null,
+    fastTimer: null,
     channels: [],
     roomId: null
   };
@@ -239,11 +243,19 @@
       Friends.refresh();
       Rooms.refreshOpen();
     }, POLL_MS);
+    // sürətli zolaq: yalnız dəvət + sorğu (yüngül RPC-lər)
+    S.fastTimer = setInterval(function () {
+      if (!S.user) return;
+      if (document.hidden) return;         // gizli tabda şəbəkəni yorma
+      Rooms.refreshInvites();
+      Friends.refreshRequests();
+    }, FAST_MS);
   }
 
   function stopTimers() {
     if (S.friendsTimer) { clearInterval(S.friendsTimer); S.friendsTimer = null; }
     if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
+    if (S.fastTimer) { clearInterval(S.fastTimer); S.fastTimer = null; }
   }
 
   // ------------------------------------------------------------- friends
@@ -376,6 +388,8 @@
 
     async invite(friendId) {
       if (!this.current) throw new Error(ERRORS.no_room);
+      // heç bir gözləmə olmadan siyahını təzələ
+      setTimeout(function () { Rooms.refreshInvites(); }, 0);
       var res = await S.client.rpc('invite_friend_to_room', {
         p_room: this.current.room_id, p_invitee: friendId
       });
@@ -388,7 +402,13 @@
       if (!S.user) { this.invites = []; emit('invites', this.invites); return; }
       var res = await S.client.rpc('list_room_invites');
       if (res.error) return this.invites;
-      this.invites = res.data || [];
+      var next = res.data || [];
+      // yalnız həqiqətən dəyişəndə yayımla — 3 saniyəlik sorğu DOM-u titrətməsin
+      var key = function (a) {
+        return a.map(function (x) { return x.invite_id + '|' + x.code; }).join(',');
+      };
+      if (key(next) === key(this.invites)) return this.invites;
+      this.invites = next;
       emit('invites', this.invites);
       return this.invites;
     },

@@ -56,6 +56,15 @@
     for (var i = 0; i < 4; i++) s += randInt(0x10000).toString(16).padStart(2, '0');
     return s;
   }
+  // Otaq rejimi: 'br' | 'zombie' | 'dungeon' | 'coop'. Əvvəl hər şey 'br'
+  // olmayan 'coop'-a yığılırdı — ona görə zombi otağı labirent kimi başlayırdı.
+  function normalizeMode(raw) {
+    var m = String(raw || '').toLowerCase();
+    if (m === 'br') return 'br';
+    if (m === 'zombie') return 'zombie';
+    if (m === 'dungeon') return 'dungeon';
+    return 'coop';
+  }
   function normalizeCode(raw) {
     return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
   }
@@ -392,7 +401,7 @@
           return;
         }
         this.openRooms[code] = {
-          code: code, mode: data.mode === 'br' ? 'br' : 'coop',
+          code: code, mode: normalizeMode(data.mode),
           cap: Math.max(2, Math.min(10, data.cap || 4)),
           n: Math.max(1, data.n || 1), name: data.name || 'Otaq', ts: data.ts
         };
@@ -432,7 +441,8 @@
         this._recomputeHost();
         this.emit('roster', { type: 'sync', players: this.players });
       }
-      if (this._watchingRooms || this._adTimer) this._advertiseRoom();
+      if (this._adTimer) this._advertiseRoom();
+      else if (this.roomCode && this.isHost()) this._advertiseRoom();
     },
 
     _prunePlayers: function () {
@@ -531,11 +541,23 @@
 
     watchRooms: function (on) {
       on = !!on;
-      if (on === this._watchingRooms) return;
       this._watchingRooms = on;
-      if (!this._ws || this._ws.readyState !== 1) return;
-      if (on) this._send(subscribePacket(this._nextPid(), NS + '/rooms/+'));
-      else this._send(unsubscribePacket(this._nextPid(), NS + '/rooms/+'));
+      if (!on) {
+        if (this._ws && this._ws.readyState === 1) {
+          this._send(unsubscribePacket(this._nextPid(), NS + '/rooms/+'));
+        }
+        return;
+      }
+      if (this._ws && this._ws.readyState === 1) {
+        this._send(subscribePacket(this._nextPid(), NS + '/rooms/+'));
+        return;
+      }
+      // socket was closed when the room was left — reopen it just for the list
+      if (!this.roomCode && !this._wantOpen) {
+        this._attempts = 0;
+        this._wantOpen = true;
+        this._open();
+      }
     },
 
     joinRoom: function (code, profile, extra) {
@@ -547,7 +569,7 @@
       this.leave(true);
       extra = extra || {};
       this.roomCode = room;
-      this.roomMode = extra.mode === 'br' ? 'br' : 'coop';
+      this.roomMode = normalizeMode(extra.mode);
       this.roomCap = Math.max(2, Math.min(10, extra.cap || 8));
       this._roomTopic = NS + '/r/' + room;
       this._attempts = 0;
@@ -625,7 +647,7 @@
     },
 
     setRoomMode: function (mode, cap) {
-      this.roomMode = mode === 'br' ? 'br' : 'coop';
+      this.roomMode = normalizeMode(mode);
       if (cap) this.roomCap = Math.max(2, Math.min(10, cap));
       this._advertiseRoom();
     },

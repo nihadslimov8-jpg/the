@@ -61,6 +61,62 @@ açarları **heç bir faylda yoxdur** və brauzer kodunda istifadə edilməməli
   Zombilər partiyanın **ən yaxın** üzvünü hədəf alır (tək oyunda dəyişiklik yoxdur).
 - BR / Labirent əvvəlki kimi işləyir.
 
+## Son yeniləmə — hərəkət, balans və düzəlişlər
+
+### Yeni hərəkət atlası (assets/br_heroes.png)
+Atlas 4 skin × **10 poz** (128px xana) formatına keçdi: idle, 4 fazalı gəzinti,
+2 arxa-addım pozu, atəş rekoseti və zərbə flinchi.
+
+- Gəzinti artıq həqiqi **4 pozalı dövrədir** (`HERO_WALK`), təkrar iki kadr deyil.
+- Hər addımda yumşaq yellənmə, ayaq izi kölgəsinin sıxılması və hərəkət
+  istiqamətinə yüngül əyilmə var — personaj "stiker" kimi sürüşmür.
+- Zərbə alanda `hurtT` flinch pozu göstərir, atışda rekoset pozu.
+- Botlar da eyni atlasdan istifadə edir və **real gəzinti dövrü** ilə hərəkət edir.
+
+### Sürət idarəsi
+- `MOVE_MS` 205 → **250** (əsas temp yavaşladı).
+- **AYARLAR → Oyun → Qaçış sürəti**: 60%–160% slayder, canlı tətbiq olunur
+  (`SET.runSpeed`, `playerStepMs()`). Seçim yadda saxlanılır.
+- Çevik perk və sürət ayarı birlikdə işləyir; ko-opda real temp qarşı tərəfə
+  ötürülür.
+
+### Düzəldilmiş xətalar (bu buraxılış)
+1. **Kritik: zərər heç vaxt keçmirdi.** Modul səviyyəsindəki `invuln` sayğacı
+   heç vaxt azalmırdı — yalnız `player.invuln` azalırdı. Ona görə ilk zərbədən
+   sonra zombilər, botlar və tələlər oyunçunu **bir daha vura bilmirdi**.
+   Hər iki sayğac indi hər kadrda azalır.
+2. **Battle Royale-də botları vurmaq mümkün deyildi.** Botlar ayrı massivdə
+   yaşayırdı və nə yaxın döyüş qövsü, nə güllə onlara baxırdı. `hurtBot()`
+   əlavə olundu: can, flaş, geri itələmə, ölüm. Məsafəli atəş də botları vurur.
+3. **BR solo heç vaxt bitmirdi** — bütün botlar öləndə qələbə yoxlanmırdı.
+   İndi `botsAlive() === 0` → qələbə ekranı.
+4. **Otaq rejimi itirdi**: `net.js` hər "br" olmayan rejimi `coop`-a yığırdı,
+   yəni zombi otağı labirent kimi başlayırdı. `normalizeMode()` əlavə olundu.
+5. **Otaqdan çıxandan sonra açıq otaqlar siyahısı donurdu** — soket bağlanırdı
+   və bir daha açılmırdı. `watchRooms(true)` indi soketi yenidən açır.
+6. **Ko-opda komanda yoldaşına zombi dəymirdi** — host öz toxunulmazlıq
+   pəncərəsində olanda uzaq dişləmələr də hesablanmırdı. Sıra dəyişdirildi.
+7. **Bot atəşi toxunulmazlığı sıfırlayırdı** (`invuln = 0`), yəni bir neçə bot
+   eyni anda oyunçunu ildırım sürəti ilə öldürə bilirdi. Silindi — normal 1.15s
+   pəncərə işləyir.
+8. **Bot animasiyası donurdu** — `moving` heç vaxt `false` olmurdu, addım kadrı
+   bir pozada ilişib qalırdı.
+
+### İki dil dəstəyi (AZ / TR)
+- `i18n.js` — 200+ açarlı sözlük; statik səhifə, placeholder/title/aria-label,
+  `setText`, `flashPrompt`, `showBanner`, toast və canlı lobi sətirləri tərcümə
+  olunur.
+- **AYARLAR → Ümumi → Dil**: Azərbaycan / Türkçe. Seçim `localStorage`-da saxlanır.
+- Sözlükdə olmayan mətn olduğu kimi qalır — tərcümə heç vaxt oyunu poza bilməz.
+
+### Dəvətlər və dostluq sorğuları — anlıq
+- Realtime kanallarına əlavə olaraq **3 saniyəlik yüngül sürətli sorğu**
+  (`FAST_MS`) yalnız `list_room_invites` + `list_friend_requests` çağırır.
+- Gizli tabda sorğu dayanır (şəbəkəyə yük düşmür).
+- `refreshInvites()` yalnız məlumat **həqiqətən dəyişəndə** DOM-u yeniləyir —
+  siyahı titrəmir.
+- Dəvət göndərən tərəf dərhal öz siyahısında nəticəni görür.
+
 ## Düşmən süni intellekti (yenilənmiş)
 Düşmənlər artıq oyunçunun hərəkətlərini güzgü kimi təkrarlamır:
 - **Qavrayış öz saatı ilə işləyir** (`senseTarget`): hər canlı 210–400 ms-də bir
@@ -101,7 +157,9 @@ net.js          MQTT multiplayer nəqliyyatı
 game.js         oyun məntiqi (arena, zombi dalğaları, halqa, render) + SZGame körpüsü
 styles.css      baza HUD / ekran üslubları
 sql/supabase_schema.sql   tam Supabase sxemi + RLS + RPC + Realtime
-assets/         atlaslar
+assets/         atlaslar (br_heroes.png = 4 skin × 10 poz)
+i18n.js         AZ/TR sözlüyü + canlı DOM tərcüməsi
+docs/LAYIHE_QIYMETLENDIRME.md   layihə qiymətləndirməsi (daxili qeyd)
 ```
 
 ## İdarəetmə
@@ -112,7 +170,14 @@ assets/         atlaslar
 | E | sandıq aç |
 | Q / 1-5 | silah dəyiş |
 | M | musiqi |
+| R | bölməni yenidən başlat |
 | Esc | fasilə |
+
+## Ayarlar (AYARLAR → ⚙)
+- **Ümumi**: istifadəçi adı, **dil (AZ/TR)**, tam ekran, ekran silkələnməsi, aşağı qrafika
+- **Səs**: musiqi, effektlər, səviyyə
+- **Oyun**: çətinlik, **qaçış sürəti (60–160%)**, nişan köməyi, avtomatik atəş, toxunma idarəsi
+- **Hesab**: durum, e-poçt, istifadəçi adı, ID, çıxış
 
 ## Test
 `index.html?selftest=1` → konsolda `SELFTEST …`.

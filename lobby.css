@@ -1336,3 +1336,15 @@
 .hidden { display: none !important; }
 .tool-btn svg { width: 15px; height: 15px; fill: currentColor; display: block; }
 .btn-play .play-ico svg { width: 15px; height: 15px; fill: currentColor; display: block; }
+
+/* ---- Qaçış sürəti slayderi: dəyər göstəricisi ---- */
+.range-out {
+  display: block;
+  margin-top: 3px;
+  font-family: 'Barlow Condensed', system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: #a6ea4a;
+}
+.field.full .range + .range-out { text-align: right; }

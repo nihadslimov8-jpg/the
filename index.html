@@ -334,8 +334,15 @@
     <div class="settings-body">
       <div class="settings-pane active" data-pane="general">
         <label class="field full">
-          <span>İstifadəçi adı</span>
+          <span data-i18n="set.username">İstifadəçi adı</span>
           <input id="set-username" type="text" maxlength="16" autocomplete="off" />
+        </label>
+        <label class="field full">
+          <span data-i18n="set.language">Dil</span>
+          <select id="set-lang" class="select">
+            <option value="az" selected>Azərbaycan dili</option>
+            <option value="tr">Türkçe</option>
+          </select>
         </label>
         <div class="setting-row">
           <div>
@@ -383,12 +390,17 @@
 
       <div class="settings-pane" data-pane="game">
         <label class="field full">
-          <span>Çətinlik</span>
+          <span data-i18n="set.difficulty">Çətinlik</span>
           <select id="set-difficulty" class="select">
-            <option value="easy">Asan</option>
-            <option value="normal" selected>Normal</option>
-            <option value="hard">Çətin</option>
+            <option value="easy" data-i18n="diff.easy">Asan</option>
+            <option value="normal" selected data-i18n="diff.normal">Normal</option>
+            <option value="hard" data-i18n="diff.hard">Çətin</option>
           </select>
+        </label>
+        <label class="field full">
+          <span data-i18n="set.speed">Qaçış sürəti</span>
+          <input id="set-speed" type="range" min="60" max="160" step="5" value="100" class="range" />
+          <b class="range-out" id="set-speed-out">100%</b>
         </label>
         <div class="setting-row">
           <div>
@@ -602,6 +614,7 @@
 <div id="loading" class="loading"><span>Yüklənir…</span></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="i18n.js"></script>
 <script src="cloud.js"></script>
 <script src="net.js"></script>
 <script src="game.js"></script>

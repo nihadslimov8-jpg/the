@@ -42,7 +42,13 @@
   function modeTag(m) {
     return m === 'br' ? 'Savaş' : (m === 'dungeon' ? 'Labirent' : 'Zombi');
   }
+  function T(s) {
+    try { if (global.SZI18N) return global.SZI18N.t(s); } catch (e) { }
+    return s;
+  }
+
   function toast(text, kind) {
+    text = T(text);
     var wrap = document.querySelector('.sz-toasts');
     if (!wrap) {
       wrap = document.createElement('div');
@@ -86,7 +92,7 @@
     var pct = Math.min(100, Math.max(8, 10 + lvl * 4 + best * 2));
     var fill = $('id-level-fill');
     if (fill) fill.style.width = pct + '%';
-    setText('id-level-text', 'Səviyyə ' + lvl);
+    setText('id-level-text', T('Səviyyə ') + lvl);
 
     setText('id-gold', snap ? snap.gold : 0);
     setText('id-best', best);
@@ -107,7 +113,7 @@
         c.clearRect(0, 0, cv.width, cv.height);
         var img = G.heroesImage ? G.heroesImage() : null;
         var row = G.skinRow(snap ? snap.skin : 'miner');
-        if (img) c.drawImage(img, 0, row * 256, 256, 256, 0, 0, cv.width, cv.height);
+        if (img) c.drawImage(img, 0, row * 128, 128, 128, 0, 0, cv.width, cv.height);
         else { c.fillStyle = '#22303a'; c.fillRect(0, 0, cv.width, cv.height); }
       }
     }
@@ -266,7 +272,7 @@
     c.clearRect(0, 0, cv.width, cv.height);
     var img = G.heroesImage ? G.heroesImage() : null;
     var row = G.skinRow(avatar || 'miner');
-    if (img) c.drawImage(img, 0, row * 256, 256, 256, 0, 0, cv.width, cv.height);
+    if (img) c.drawImage(img, 0, row * 128, 128, 128, 0, 0, cv.width, cv.height);
     else { c.fillStyle = '#2a3844'; c.fillRect(0, 0, cv.width, cv.height); }
   }
 
@@ -316,7 +322,7 @@
     }
 
     var online = list.filter(function (f) { return f.online; }).length;
-    setText('online-count', online + ' onlayn');
+    setText('online-count', online + ' ' + T('onlayn'));
   }
 
   // ------------------------------------------------------------ otaqlar
@@ -812,6 +818,12 @@
     if (vol) vol.value = String(s.volume);
     var diff = $('set-difficulty');
     if (diff) diff.value = s.difficulty;
+    var spd = $('set-speed');
+    if (spd) spd.value = String(s.runSpeed == null ? 100 : s.runSpeed);
+    var spdOut = $('set-speed-out');
+    if (spdOut) spdOut.textContent = (s.runSpeed == null ? 100 : s.runSpeed) + '%';
+    var lg = $('set-lang');
+    if (lg) lg.value = s.lang || 'az';
     var un = $('set-username');
     if (un) un.value = (C && C.profile && C.profile.username) || '';
     var fs = $('set-fullscreen');
@@ -1033,6 +1045,22 @@
     });
     on('set-difficulty', 'change', function (e) {
       if (G) G.setSetting('difficulty', e.target.value);
+    });
+    on('set-speed', 'input', function (e) {
+      var v = parseInt(e.target.value, 10) || 100;
+      var out = $('set-speed-out');
+      if (out) out.textContent = v + '%';
+      if (G) G.setSetting('runSpeed', v);
+    });
+    on('set-speed', 'change', function (e) {
+      if (G) G.setSetting('runSpeed', parseInt(e.target.value, 10) || 100);
+    });
+    on('set-lang', 'change', function (e) {
+      if (G) G.setSetting('lang', e.target.value === 'tr' ? 'tr' : 'az');
+    });
+    // sözlük dəyişəndə canlı panellər də yenilənsin
+    global.addEventListener('sz:lang', function () {
+      try { paintSettings(); paintIdCard(); paintRoom(); paintInvites(); paintFriends(); } catch (err) { }
     });
     on('set-username', 'change', saveUsername);
     on('btn-open-rules', 'click', function () { hide('screen-settings'); show('screen-rules'); });

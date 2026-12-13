@@ -12,14 +12,29 @@
 (function () {
   'use strict';
 
+  // İki dil dəstəyi: bütün dinamik mətn bu köməkçidən keçir. Sözlük
+  // yüklənməyibsə və ya açar yoxdursa, mətn olduğu kimi qalır.
+  function T(s) {
+    try {
+      if (window.SZI18N && typeof window.SZI18N.t === 'function') return window.SZI18N.t(s);
+    } catch (e) { }
+    return s;
+  }
+
   // ---------------------------------------------------------- geometry
   var SRC = 128;
   var UI_SRC = 64;
   var HW = 64;            // iso half-tile width
   var HH = 32;            // iso half-tile height
   var WALL_H = 74;        // wall extrusion height
-  var MOVE_MS = 205;      // one tile per step: measured pace, never a lurch
+  // Base pace for one tile. The player can fine-tune this in AYARLAR → Oyun
+  // (qaçış sürəti slayderi), so the constant is only the 100% reference.
+  var MOVE_MS = 250;
   var PLAYER_SCALE = 0.80;
+  // Hero atlas geometry: 10 poses × 4 skins, 128 px cells.
+  var HERO_CELL = 128;
+  var HERO_POSE = { idle: 0, walkA: 1, walkB: 2, walkC: 3, walkD: 4, backA: 5, backB: 6, fire: 7, hit: 8 };
+  var HERO_WALK = [1, 2, 3, 4];
   var MELEE_ARC = -0.42;  // dot(direction to beast, facing) below this = behind us
 
   var DIRV = {
@@ -1637,30 +1652,52 @@
   // ---------------------------------------------------------- actors
   // The arena hero comes from the shop sheet: whatever skin is equipped is the
   // body you walk around in. Row = skin, and the sheet is 4 poses wide.
-  function heroSheetFrame(p) {
+  // Picks the pose from the new 10-column hero atlas:
+  //   0 idle · 1-4 walk · 5-6 walk away · 7 fire · 8 hurt · 9 extra stride
+  // Walking now steps through a real 4-pose cycle, which is what makes the
+  // hero read as alive instead of sliding across the ground.
+  function heroSheetFrame(p, skinRow) {
     if (!S.arena || !IMG.brHeroes) return null;
-    var row = (SKINS[SAVE.skin] || SKINS.miner).row;
+    var row = skinRow == null ? (SKINS[SAVE.skin] || SKINS.miner).row : skinRow;
     var pose = 0;
-    if (p.attackAnim > 0.55) pose = 3;            // firing pose
-    else if (p.moving) pose = (Math.floor(p.walk * 3) % 2) ? 1 : 2;
-    return { img: IMG.brHeroes, sx: pose * 256, sy: row * 256, s: 256 };
+    if (p.hurtT > 0) pose = HERO_POSE.hit;
+    else if (p.attackAnim > 0.45) pose = HERO_POSE.fire;
+    else if (p.moving) {
+      var idx = Math.floor((p.walk || 0) * HERO_WALK.length) % HERO_WALK.length;
+      pose = HERO_WALK[idx];
+      if (p.dir === 'up' && idx % 2 === 1) pose = HERO_POSE.backA;
+      else if (p.dir === 'up' && idx % 2 === 0) pose = HERO_POSE.backB;
+    } else {
+      pose = HERO_POSE.idle;
+    }
+    return { img: IMG.brHeroes, sx: pose * HERO_CELL, sy: row * HERO_CELL, s: HERO_CELL };
   }
 
   function drawPlayerSprite(p, isSelf) {
     var x = isoX(p.fx, p.fy), y = isoY(p.fx, p.fy);
     var sz = SRC * PLAYER_SCALE;
     var hero = heroSheetFrame(p);
-    if (hero) sz = 118;                            // arena sprites are 256px cells
+    if (hero) sz = 118;                            // arena sprites are 128px cells
     var px = x - sz / 2, py = y - sz * 0.70;
-    // footfall bounce: the body lifts and settles with each step
-    var bob = p.walk ? stepBob(p.walk) * 3.2 : 0;
+    // footfall bounce: the body lifts and settles with each step. The new
+    // atlas already carries a real stride, so the bob is only a subtle accent.
+    var bob = p.walk ? stepBob(p.walk) * 2.1 : 0;
     py -= bob;
+    // a soft lean into the direction of travel — cheap, but the hero stops
+    // looking like a sticker sliding around the floor
+    var lean = 0;
+    if (p.moving) {
+      if (p.dir === 'left') lean = -0.035;
+      else if (p.dir === 'right') lean = 0.035;
+    }
     if (p.bump > 0) {
       var bv = DIRV[p.dir];
       px -= bv.x * p.bump * 0.7;
       py -= bv.y * p.bump * 0.7;
     }
-    drawShadow(x, y + HH * 0.02, SRC * 0.14 * (1 - Math.abs(bob) * 0.03), HH * 0.26, 0.42);
+    // shadow squashes as the hero lifts, which sells the weight of the step
+    var shW = SRC * 0.14 * (1 - Math.abs(bob) * 0.06);
+    drawShadow(x, y + HH * 0.02, shW, HH * 0.26, 0.42);
 
     ctx.save();
     if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) ctx.globalAlpha = 0.45;
@@ -1672,10 +1709,17 @@
     var img = hero ? hero.img : IMG.player;
     if (!isSelf) drawGlow(x, y - sz * 0.4, sz * 0.62, rgbOf(p.color), 0.34);
     ctx.save();
-    if (p.dir === 'left') {
-      ctx.translate(x + sz / 2, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(img, sx, sy, ss, ss, -sz / 2, py, sz, sz);
+    // mirror for "left" and lean into horizontal travel
+    if (p.dir === 'left' || lean) {
+      var flip = p.dir === 'left';
+      if (flip) { ctx.translate(x + sz / 2, 0); ctx.scale(-1, 1); }
+      else ctx.translate(x, 0);
+      if (lean) {
+        ctx.translate(0, py + sz * 0.62);
+        ctx.rotate(lean);
+        ctx.translate(0, -(py + sz * 0.62));
+      }
+      ctx.drawImage(img, sx, sy, ss, ss, flip ? -sz / 2 : px, py, sz, sz);
     } else {
       ctx.drawImage(img, sx, sy, ss, ss, px, py, sz, sz);
     }
@@ -2539,6 +2583,16 @@
     if (e.key === ' ') fireHeld = false;
   }
 
+  // Live walking pace: MOVE_MS is the 100% reference, SET.runSpeed is the
+  // player's own multiplier from AYARLAR → Oyun.
+  function playerStepMs() {
+    var pct = (typeof SET !== 'undefined' && SET.runSpeed) ? SET.runSpeed : 100;
+    pct = clamp(pct, 60, 160);
+    var ms = Math.round(MOVE_MS * (100 / pct));
+    if (SAVE.perk === 'swift') ms = Math.round(ms * 0.92);
+    return clamp(ms, 120, 460);
+  }
+
   function tryStep(dir) {
     if (!player || S.mode !== 'playing' || player.moving) return;
     var v = DIRV[dir];
@@ -2552,6 +2606,7 @@
     }
     player.moving = true;
     player.t = 0;
+    player.stepMs = playerStepMs();
     player.ax = player.cx; player.ay = player.cy;
     player.cx = nx; player.cy = ny;
     player.lastDir = dir;
@@ -2896,6 +2951,25 @@
           }
         }
       }
+      // --- arena battle royale: bots are real targets too. Before this they
+      // lived in a separate array that neither the melee arc nor the bullets
+      // ever looked at, which is exactly why they felt unkillable.
+      if (S.arena && BOTS.length) {
+        for (var bt = 0; bt < BOTS.length; bt++) {
+          var bot = BOTS[bt];
+          if (!bot.alive) continue;
+          var bdx = bot.fx - player.fx, bdy = bot.fy - player.fy;
+          var bd = Math.max(Math.abs(bdx), Math.abs(bdy));
+          if (bd > (w.reach || 1.6)) continue;
+          if (bd > 0.001) {
+            var bl = Math.hypot(bdx, bdy) || 1;
+            if ((bdx / bl) * v.x + (bdy / bl) * v.y < MELEE_ARC) continue;
+          }
+          hurtBot(bot, w.dmg + bonusDmg(), 'melee');
+          hitAny = true;
+        }
+      }
+
       // arena PvP: other players take melee hits too
       if (S.arena && NET && NET.isOnline()) {
         for (var pid in remotes) {
@@ -3016,8 +3090,8 @@
       // step through world coords in short hops so nothing tunnels a wall
       var travel = Math.hypot(p.vx, p.vy) * dts;
       var steps = Math.max(1, Math.ceil(travel / 20));
-      var hitWall = false, hitMonster = null, hitPlayer = false;
-      for (var st = 0; st < steps && !hitWall && !hitMonster && !hitPlayer; st++) {
+      var hitWall = false, hitMonster = null, hitPlayer = false, hitBot = null;
+      for (var st = 0; st < steps && !hitWall && !hitMonster && !hitPlayer && !hitBot; st++) {
         p.wx += (p.vx * dts) / steps;
         p.wy += (p.vy * dts) / steps;
         var sc = cellFromWorld(p.wx, p.wy);
@@ -3028,8 +3102,16 @@
           if (qm.state === 'dead') continue;
           if (qm.cx === sc.x && qm.cy === sc.y) { hitMonster = qm; break; }
         }
+        // BR solo: a bullet that reaches a bot lands
+        if (!hitMonster && S.arena && BOTS.length) {
+          for (var bq = 0; bq < BOTS.length; bq++) {
+            var qb = BOTS[bq];
+            if (!qb.alive) continue;
+            if (Math.round(qb.fx) === sc.x && Math.round(qb.fy) === sc.y) { hitBot = qb; break; }
+          }
+        }
         // arena PvP: a bullet that reaches an enemy player lands
-        if (!hitMonster && S.arena && NET && NET.isOnline()) {
+        if (!hitMonster && !hitBot && S.arena && NET && NET.isOnline()) {
           for (var pid2 in remotes) {
             if (!Object.prototype.hasOwnProperty.call(remotes, pid2)) continue;
             var rp3 = remotes[pid2];
@@ -3065,6 +3147,13 @@
 
       if (hitPlayer) {
         spawnParticle('flash', p.wx, p.wy, { spr: W.splatter, life: 0.3, size: 46, rot: rf() * 6.28 });
+        projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (hitBot) {
+        hurtBot(hitBot, p.dmg, 'shot');
+        spawnParticle('flash', p.wx, p.wy, { spr: W.splatter, life: 0.3, size: 48, rot: rf() * 6.28 });
         projectiles.splice(i, 1);
         continue;
       }
@@ -3533,9 +3622,12 @@
   }
 
   function checkMonsters() {
-    if (invuln > 0 || !player) return;
+    if (!player) return;
+    // The host announces bites for the whole party, so this must run even when
+    // the host itself is inside its own hit-immunity window — otherwise a
+    // teammate standing next to a zombie never got hit.
     checkRemoteBites();
-    if (S.hp <= 0) return;
+    if (invuln > 0 || S.hp <= 0) return;
     for (var i = 0; i < monsters.length; i++) {
       var m = monsters[i];
       if (m.state === 'dead' || m.state === 'stagger') continue;
@@ -3575,6 +3667,7 @@
   function damage(amount, msg) {
     if (invuln > 0) return;
     invuln = 1.15;
+    if (player) { player.invuln = invuln; player.hurtT = 0.22; }
     S.hp = Math.max(0, S.hp - amount);
     cameraShake(11);
     flash = 0.6;
@@ -3943,7 +4036,7 @@
       lastBroadcast = { x: player.cx, y: player.cy, d: player.dir, m: INV.idx };
       NET.sendPos({
         i: NET.selfId, x: player.cx, y: player.cy, d: player.dir,
-        m: INV.idx, h: S.hp, ms: MOVE_MS,
+        m: INV.idx, h: S.hp, ms: playerStepMs(),
         n: NET.name, c: NET.selfColor()
       });
     }
@@ -4259,7 +4352,7 @@
     player = {
       cx: sp.x, cy: sp.y, fx: sp.x, fy: sp.y, ax: sp.x, ay: sp.y,
       dir: 'down', moving: false, t: 0, frame: 0, anim: 0, bump: 0, walk: 0,
-      stepMs: MOVE_MS, invuln: 0
+      stepMs: MOVE_MS, invuln: 0, hurtT: 0
     };
 
     ARENA.practice = !(opts.online && NET && NET.isOnline());
@@ -4326,7 +4419,7 @@
   function showBanner(text, ms, danger) {
     var b = document.getElementById('banner');
     if (!b) return;
-    b.textContent = text;
+    b.textContent = T(text);
     b.classList.remove('hidden');
     b.classList.toggle('danger', !!danger);
     requestAnimationFrame(function () { b.classList.add('show'); });
@@ -4371,6 +4464,13 @@
       var alive = arenaAliveCount();
       if (S.hp <= 0) return;
       if (alive <= 1) arenaWin();
+    }
+
+    // ---- BR solo vs bots: the match is won when every bot is down.
+    // The old build never checked this, so a solo Battle Royale could not be
+    // finished no matter how many bots you killed.
+    if (BR.solo && !ARENA.over && S.hp > 0) {
+      if (BOTS.length && botsAlive() === 0) arenaWin();
     }
 
     paintArenaHud();
@@ -5220,7 +5320,7 @@
 
   function flashPrompt(text, ms) {
     if (!elPrompt) return;
-    elPrompt.textContent = text;
+    elPrompt.textContent = T(text);
     elPrompt.classList.add('show');
     elPrompt.dataset.temp = '1';
     clearTimeout(flashPrompt._t);
@@ -5375,7 +5475,7 @@
 
   function setText(id, v) {
     var el = document.getElementById(id);
-    if (el) el.textContent = String(v);
+    if (el) el.textContent = String(T(v));
   }
 
   function resumeGame() {
@@ -5771,10 +5871,17 @@
       S.time += dt;
       S.totalTime += dt;
       if (player && player.attackAnim > 0) player.attackAnim = Math.max(0, player.attackAnim - dt / 260);
+      if (player && player.hurtT > 0) player.hurtT = Math.max(0, player.hurtT - dt / 1000);
       if (shake > 0) shake = Math.max(0, shake - dt * 0.06);
       if (flash > 0) flash = Math.max(0, flash - dt * 0.0024);
       if (shootCd > 0) shootCd -= dt;
-      if (player && player.invuln > 0) player.invuln -= dt / 1000;
+      // BUGFIX (kritik): the hit-immunity timer used by damage() lives on the
+      // module scope, but only the render-time copy on `player` was ticking
+      // down. After the very first hit `invuln` stayed above zero forever, so
+      // zombies, bots and traps could never hurt the player again. Both timers
+      // are decremented here now.
+      if (invuln > 0) invuln = Math.max(0, invuln - dt / 1000);
+      if (player && player.invuln > 0) player.invuln = Math.max(0, player.invuln - dt / 1000);
 
       var drain = player.moving ? 0.052 : 0.026;
       S.battery = Math.max(0, S.battery - dt * drain * 0.05);
@@ -6055,7 +6162,7 @@
         cx: cx, cy: cy, fx: cx, fy: cy, hp: 100, maxHp: 100, alive: true, t: rf() * 6,
         name: BOT_NAMES[i % BOT_NAMES.length] + ' ' + (1 + rnd(89)),
         shootT: 0, skin: rnd(4), moving: false, target: null, retarget: 0,
-        kills: 0, dir: 'down', stepMs: 330 + rnd(70), walk: 0, frame: 0
+        kills: 0, dir: 'down', stepMs: 340 + rnd(70), walk: 0, frame: 0, hitFlash: 0
       });
     }
     BR.bots = BOTS.length;
@@ -6066,6 +6173,35 @@
     var n = 0;
     for (var i = 0; i < BOTS.length; i++) if (BOTS[i].alive) n++;
     return n;
+  }
+
+  // A bot takes damage from the player's melee swing or bullet. It has real
+  // HP now, flashes, is knocked back a tile on a melee hit and dies when the
+  // bar empties — the exact feedback the player was missing.
+  function hurtBot(b, dmg, src) {
+    if (!b.alive) return;
+    dmg = Math.max(1, Math.round(dmg));
+    b.hp -= dmg;
+    b.hitFlash = 1;
+    b.lastHitAt = performance.now();
+    var x = isoX(b.cx, b.cy), y = isoY(b.cx, b.cy) - 26;
+    floatText('-' + dmg, x, y, '#ffd0a0');
+    spawnBurst('blood', b.cx, b.cy, 6);
+    sfx('hit');
+    if (src === 'melee') {
+      // shove them a tile back so the exchange reads instead of overlapping
+      var dx = b.cx - player.cx, dy = b.cy - player.cy;
+      var sx = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) : 0;
+      var sy = sx === 0 ? Math.sign(dy) : 0;
+      if ((sx || sy) && walkable(maze, b.cx + sx, b.cy + sy)) {
+        b.cx += sx; b.cy += sy;
+      }
+    }
+    if (b.hp <= 0) killBot(b, 'player');
+    else if (src === 'shot' && ZONE.active) {
+      // being shot provokes them into hunting the shooter
+      b.retarget = 0;
+    }
   }
 
   function killBot(b, why) {
@@ -6124,7 +6260,11 @@
           else b.target = null;
         }
       }
-      b.walk = b.moving ? Math.min(1, (b.t * 1000) / b.stepMs) : 0;
+      if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt / 190);
+      // a bot that has stood still for a step is simply idle: without this the
+      // walk cycle froze on the same frame and they looked like statues
+      if (b.moving && b.t * 1000 >= b.stepMs) b.moving = false;
+      b.walk = b.moving ? clamp((b.t * 1000) / b.stepMs, 0, 1) : 0;
       b.fx = lerp(b.fx, b.cx, 1 - Math.exp(-dt / (b.stepMs * 0.45)));
       b.fy = lerp(b.fy, b.cy, 1 - Math.exp(-dt / (b.stepMs * 0.45)));
 
@@ -6140,7 +6280,6 @@
               var abs = Math.min(S.battery, dmg * 0.6);
               S.battery -= abs; dmg -= abs;
             }
-            invuln = 0;
             damage(Math.max(1, Math.round(dmg)), b.name + ' atəş açdı');
             sfx('shot');
           }
@@ -6154,12 +6293,21 @@
     var x = isoX(b.fx, b.fy), y = isoY(b.fx, b.fy);
     var siz = 112;
     var row = clamp(b.skin, 0, 3);
-    // walk cycle: idle / step / step / fire, same layout as the hero sheet
-    var pose = b.walk > 0 ? ((Math.floor(b.walk * 3) % 2) ? 1 : 2) : 0;
+    // real 4-pose walk cycle from the new atlas (idle / 1-4 walk / fire)
+    var pose = HERO_POSE.idle;
+    if (b.hitFlash > 0) pose = HERO_POSE.hit;
+    else if (b.moving) pose = HERO_WALK[Math.floor((b.walk || 0) * HERO_WALK.length) % HERO_WALK.length];
     drawShadow(x, y + HH * 0.04, siz * 0.20, HH * 0.20, 0.30);
     ctx.save();
-    ctx.drawImage(IMG.brHeroes, pose * 256, row * 256, 256, 256,
+    if (b.hitFlash > 0.02) ctx.globalAlpha = 0.82 + 0.18 * Math.sin(performance.now() * 0.05);
+    ctx.drawImage(IMG.brHeroes, pose * HERO_CELL, row * HERO_CELL, HERO_CELL, HERO_CELL,
       x - siz * 0.5, y - siz * 0.80, siz, siz);
+    if (b.hitFlash > 0.02) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = clamp(b.hitFlash * 0.6, 0, 0.7);
+      ctx.fillStyle = '#fff8dc';
+      ctx.fillRect(x - siz * 0.5, y - siz * 0.80, siz, siz);
+    }
     ctx.restore();
 
     // Name + health bar. Enemy health is always red so it reads instantly.
@@ -6359,7 +6507,7 @@
       var cc = c.getContext('2d');
       cc.imageSmoothingEnabled = true;
       if (it.hero != null && IMG.brHeroes) {
-        cc.drawImage(IMG.brHeroes, 0, it.hero * 256, 256, 256, 4, 0, 88, 88);
+        cc.drawImage(IMG.brHeroes, 0, it.hero * HERO_CELL, HERO_CELL, HERO_CELL, 4, 0, 88, 88);
       } else if (it.gun && IMG.brGuns) {
         var gi = it.gun === 'crowbar' ? 12 : it.gun === 'machete' ? 20 : it.gun === 'crossbow' ? 7 :
           it.gun === 'revolver' ? 5 : it.gun === 'shotgun' ? 8 : it.gun === 'flintlock' ? 6 : 18;
@@ -6435,7 +6583,7 @@
 
     var s = w * 0.80;
     c.imageSmoothingEnabled = true;
-    c.drawImage(IMG.brHeroes, 0, row * 256, 256, 256, (w - s) / 2, h * 0.16 + bob, s, s);
+    c.drawImage(IMG.brHeroes, 0, row * HERO_CELL, HERO_CELL, HERO_CELL, (w - s) / 2, h * 0.16 + bob, s, s);
 
     // light cone from the helmet lamp
     c.save();
@@ -6819,7 +6967,12 @@
     music: true, sfx: true, volume: 70,
     aim: true, autofire: true, touch: true,
     shake: true, lowfx: false,
-    difficulty: 'normal'
+    difficulty: 'normal',
+    // 100 = the reference pace. Below 100 the hero walks slower, above it he
+    // runs. Exposed in AYARLAR → Oyun as a slider.
+    runSpeed: 100,
+    // 'az' (Azərbaycan) or 'tr' (Türkçe)
+    lang: 'az'
   };
   // aim assist tuning: only ever bends the shot inside a narrow cone
   var AIM = { assist: true, arc: 0.40, range: 520, pull: 0.88 };
@@ -6839,6 +6992,8 @@
         if (typeof o[k] === 'boolean') SET[k] = o[k];
       });
       if (typeof o.volume === 'number') SET.volume = clamp(Math.round(o.volume), 0, 100);
+      if (typeof o.runSpeed === 'number') SET.runSpeed = clamp(Math.round(o.runSpeed), 60, 160);
+      if (o.lang === 'tr' || o.lang === 'az') SET.lang = o.lang;
       if (DIFFICULTY[o.difficulty]) SET.difficulty = o.difficulty;
     } catch (e) { /* a broken settings blob must never block boot */ }
   }
@@ -6857,6 +7012,14 @@
     }
     var vol = document.getElementById('set-volume');
     if (vol) vol.value = String(SET.volume);
+    var spd = document.getElementById('set-speed');
+    if (spd) spd.value = String(SET.runSpeed);
+    var spdOut = document.getElementById('set-speed-out');
+    if (spdOut) spdOut.textContent = SET.runSpeed + '%';
+    if (player && !player.moving) player.stepMs = playerStepMs();
+    if (window.SZI18N && window.SZI18N.apply) {
+      try { window.SZI18N.setLang(SET.lang); } catch (e) { }
+    }
   }
 
   function setSetting(key, value) {
@@ -6869,6 +7032,7 @@
     }
     if (key === 'music' && !SET.music) stopMusic();
     if (key === 'music' && SET.music && (S.mode === 'menu' || S.mode === 'loading')) playMusic('menu');
+    if (key === 'runSpeed' && player && !player.moving) player.stepMs = playerStepMs();
     return SET;
   }
 
@@ -6876,7 +7040,8 @@
     return {
       music: SEC(SET.music), sfx: SEC(SET.sfx), volume: SET.volume,
       aim: SEC(SET.aim), autofire: SEC(SET.autofire), touch: SEC(SET.touch),
-      shake: SEC(SET.shake), lowfx: SEC(SET.lowfx), difficulty: SET.difficulty
+      shake: SEC(SET.shake), lowfx: SEC(SET.lowfx), difficulty: SET.difficulty,
+      runSpeed: SET.runSpeed, lang: SET.lang
     };
   }
   function SEC(v) { return !!v; }
