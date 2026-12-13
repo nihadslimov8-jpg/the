@@ -18,7 +18,7 @@
   var HW = 64;            // iso half-tile width
   var HH = 32;            // iso half-tile height
   var WALL_H = 74;        // wall extrusion height
-  var MOVE_MS = 186;      // one tile per step: a deliberate crawl, not a sprint
+  var MOVE_MS = 205;      // one tile per step: measured pace, never a lurch
   var PLAYER_SCALE = 0.80;
   var MELEE_ARC = -0.42;  // dot(direction to beast, facing) below this = behind us
 
@@ -96,9 +96,14 @@
     crossbow: [4, 0], revolver: [5, 0], shotgun: [6, 0], flareLauncher: [7, 0],
     flintlock: [8, 0], bolt: [0, 1], shells: [1, 1], flares: [2, 1],
     molotov: [3, 1], fireFan: [4, 1], burst: [5, 1], tracer: [6, 1],
-    smokePuff: [7, 1], splatter: [8, 1], flashSmall: [0, 2], flashMed: [1, 2],
-    flashBig: [2, 2], flashPistol: [3, 2], flashShort: [4, 2], gunFlash: [5, 2],
-    boltRelease: [6, 2], flareBlast: [7, 2], shotgunBlast: [8, 2],
+    smokePuff: [7, 1], splatter: [8, 1],
+    // Muzzle flashes: the sheet's 2nd row columns 0-4 are vertical flame
+    // columns that read as pale streaks on screen, so every gun flash now uses
+    // the radial burst at (5,1) — direction-free, exactly how the asset pack
+    // draws the shot — while the crossbow keeps its own bolt release.
+    flashSmall: [5, 1], flashMed: [5, 1], flashBig: [5, 1],
+    flashPistol: [5, 1], flashShort: [5, 1], gunFlash: [5, 1],
+    boltRelease: [6, 2], flareBlast: [5, 1], shotgunBlast: [5, 1],
     explosionSm: [0, 3], explosionMd: [1, 3], explosionSmoke: [2, 3]
   };
 
@@ -311,14 +316,19 @@
   // ---------------------------------------------------------- utils
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
-  // quick push-off, long glide: a step reads as weight moving forward, not a slide
+  // Even acceleration and braking on both ends of a step. The old curve shoved
+  // the hero forward instantly and let it glide, which read as a stutter and
+  // made the camera feel seasick; a smoothstep travels like a body walking.
   function ease(t) {
     if (t <= 0) return 0;
     if (t >= 1) return 1;
-    return 1 - Math.pow(1 - t, 2.4);
+    return t * t * (3 - 2 * t);
   }
-  // tiny footfall bounce, zero at both ends of a step
-  function stepBob(p) { return Math.sin(p * Math.PI) * Math.sin(p * Math.PI * 2) * 0.5 + Math.sin(p * Math.PI) * 0.35; }
+  // One quiet footfall lift per step, zero at both ends.
+  function stepBob(p) {
+    if (p <= 0 || p >= 1) return 0;
+    return Math.sin(p * Math.PI) * 0.55;
+  }
   function fmtTime(ms) {
     var s = Math.floor(ms / 1000), m = Math.floor(s / 60);
     s = s % 60;
@@ -1153,7 +1163,9 @@
   function snapCamera() { var t = targetCam(); cam.x = t.x; cam.y = t.y; }
   function updateCamera(dt) {
     var t = targetCam();
-    var k = 1 - Math.pow(0.0008, dt / 1000);
+    // A steady, frame-rate independent follow. The hero moves on a smoothstep
+    // now, so the camera can chase a touch quicker without the old wobble.
+    var k = 1 - Math.exp(-dt / 95);
     cam.x = lerp(cam.x, t.x, k);
     cam.y = lerp(cam.y, t.y, k);
   }
@@ -1623,9 +1635,22 @@
   }
 
   // ---------------------------------------------------------- actors
+  // The arena hero comes from the shop sheet: whatever skin is equipped is the
+  // body you walk around in. Row = skin, and the sheet is 4 poses wide.
+  function heroSheetFrame(p) {
+    if (!S.arena || !IMG.brHeroes) return null;
+    var row = (SKINS[SAVE.skin] || SKINS.miner).row;
+    var pose = 0;
+    if (p.attackAnim > 0.55) pose = 3;            // firing pose
+    else if (p.moving) pose = (Math.floor(p.walk * 3) % 2) ? 1 : 2;
+    return { img: IMG.brHeroes, sx: pose * 256, sy: row * 256, s: 256 };
+  }
+
   function drawPlayerSprite(p, isSelf) {
     var x = isoX(p.fx, p.fy), y = isoY(p.fx, p.fy);
     var sz = SRC * PLAYER_SCALE;
+    var hero = heroSheetFrame(p);
+    if (hero) sz = 118;                            // arena sprites are 256px cells
     var px = x - sz / 2, py = y - sz * 0.70;
     // footfall bounce: the body lifts and settles with each step
     var bob = p.walk ? stepBob(p.walk) * 3.2 : 0;
@@ -1641,18 +1666,20 @@
     if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) ctx.globalAlpha = 0.45;
     var col = clamp(p.frame, 0, 5);
     var row = DIR_IDX[p.dir] || 0;
-    if (isSelf) {
-      ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
+    var sx = hero ? hero.sx : col * SRC;
+    var sy = hero ? hero.sy : row * SRC;
+    var ss = hero ? hero.s : SRC;
+    var img = hero ? hero.img : IMG.player;
+    if (!isSelf) drawGlow(x, y - sz * 0.4, sz * 0.62, rgbOf(p.color), 0.34);
+    ctx.save();
+    if (p.dir === 'left') {
+      ctx.translate(x + sz / 2, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, sx, sy, ss, ss, -sz / 2, py, sz, sz);
     } else {
-      // remotes get a coloured halo ring so friends are instantly readable
-      drawGlow(x, y - sz * 0.4, sz * 0.62, rgbOf(p.color), 0.34);
-      ctx.drawImage(IMG.player, col * SRC, row * SRC, SRC, SRC, px, py, sz, sz);
-      // tint pass
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.globalAlpha = 0.16;
-      ctx.fillStyle = p.color;
-      ctx.fillRect(px, py, sz, sz);
+      ctx.drawImage(img, sx, sy, ss, ss, px, py, sz, sz);
     }
+    ctx.restore();
     ctx.restore();
 
     // headlamp rim light
@@ -2436,7 +2463,18 @@
     d: 'right', D: 'right', ArrowRight: 'right', 'в': 'right', 'В': 'right'
   };
 
+  // Text fields own their keys. Without this guard the movement handler ate
+  // W/A/S/D and Space while typing, so a player literally could not type those
+  // letters into the login form.
+  function typingInField(e) {
+    var t = e.target;
+    if (!t) return false;
+    var tag = (t.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable === true;
+  }
+
   function onKeyDown(e) {
+    if (typingInField(e)) return;
     if (e.repeat) {
       // let held movement repeat through the game loop only
       if (KEYMAP[e.key] || e.code === 'KeyQ' || e.code === 'Space') e.preventDefault();
@@ -2481,13 +2519,14 @@
       e.preventDefault();
       if (S.mode === 'menu') { /* lobby handles start */ }
       else if (S.mode === 'clear') nextLevel();
-      else if (S.mode === 'over') startGame();
+      else if (S.mode === 'over') retryLastMode();
       else if (S.mode === 'playing') fireHeld = true, doAttack();
       return;
     }
   }
 
   function onKeyUp(e) {
+    if (typingInField(e)) return;
     var d = KEYMAP[e.key];
     if (d) {
       keys[d] = false;
@@ -2557,7 +2596,6 @@
     // weapon auto-fire while holding (settings → Oyun → avtomatik atəş)
     if (fireHeld && SET.autofire && S.mode === 'playing' && !player.moving) doAttack();
   }
-
   function onArrive() {
     var picked = false;
     for (var i = pickups.length - 1; i >= 0; i--) {
@@ -2778,6 +2816,27 @@
     var key = curWeaponKey();
 
     if (w.ammo && !hasAmmo(w.ammo)) {
+      // Out of rounds: fall back to the last weapon that still has ammo (or a
+      // melee tool) instead of standing there clicking a dead trigger.
+      var fallback = -1;
+      for (var bi = INV.idx - 1; bi >= 0; bi--) {
+        var bw = WEAPONS[INV.weapons[bi]];
+        if (bw && (!bw.ammo || (INV.ammo[bw.ammo] || 0) > 0)) { fallback = bi; break; }
+      }
+      if (fallback < 0) {
+        for (var fi = INV.idx + 1; fi < INV.weapons.length; fi++) {
+          var fw = WEAPONS[INV.weapons[fi]];
+          if (fw && (!fw.ammo || (INV.ammo[fw.ammo] || 0) > 0)) { fallback = fi; break; }
+        }
+      }
+      if (fallback >= 0) {
+        INV.idx = fallback;
+        flashPrompt(AMMO_NAME[w.ammo] + ' bitdi — ' + WEAPONS[INV.weapons[fallback]].name, 1200);
+        sfx('bump');
+        updateHud();
+        netPresence();
+        return;
+      }
       if (shootCd <= 0) {
         sfx('locked');
         flashPrompt(AMMO_NAME[w.ammo] + ' yoxdur', 900);
@@ -4347,6 +4406,7 @@
     ARENA.win = false;
     S.mode = 'over';
     S.hp = 0;
+    lastMode = S.zombie ? 'zombie' : 'br';
     setText('over-title', 'SƏHRADA YIXILDIN');
     setText('over-sub', msg || 'Səhra səni uddu.');
     setText('over-stat1-label', 'Dalğa');
@@ -4375,11 +4435,14 @@
     nextSpawn: 0, batch: 0, lastLabel: '', dmgBonus: 0, authority: true
   };
   // row = zombie archetype; cols = idle / walk A / walk B / attack
+  // A walker must always be a beat slower than the hero (hero = MOVE_MS per
+  // tile). Even the fastest archetype chases at ~1.6× the hero's step time, so
+  // a player who keeps moving can always break away.
   var ZOMBIE_TYPES = [
-    { key: 'miner', name: 'Mədənçi', row: 0, hp: 22, step: 395, dmg: 7, sight: 9, scale: 1.00, gold: 6 },
-    { key: 'rotter', name: 'Çürük', row: 1, hp: 16, step: 365, dmg: 5, sight: 10, scale: 0.96, gold: 5 },
-    { key: 'trooper', name: 'Zirehli', row: 2, hp: 46, step: 445, dmg: 10, sight: 8, scale: 1.02, gold: 11 },
-    { key: 'toxic', name: 'Toksik', row: 3, hp: 32, step: 405, dmg: 8, sight: 9, scale: 0.98, gold: 8 }
+    { key: 'miner', name: 'Mədənçi', row: 0, hp: 22, step: 470, dmg: 7, sight: 9, scale: 1.00, gold: 6 },
+    { key: 'rotter', name: 'Çürük', row: 1, hp: 16, step: 440, dmg: 5, sight: 10, scale: 0.96, gold: 5 },
+    { key: 'trooper', name: 'Zirehli', row: 2, hp: 46, step: 560, dmg: 10, sight: 8, scale: 1.02, gold: 11 },
+    { key: 'toxic', name: 'Toksik', row: 3, hp: 32, step: 500, dmg: 8, sight: 9, scale: 0.98, gold: 8 }
   ];
   var Z_WAVE_BREAK_MS = 5200;
 
@@ -4388,7 +4451,7 @@
   // wave n -> how many walkers, how hard each one hits
   function zombieWaveSize(n) { return Math.round(Math.min(9 + n * 4, 38) * DIFF().spawn); }
   function zombieWaveHpMul(n) { return Math.pow(1.135, n - 1); }
-  function zombieWaveSpeed(n) { return Math.max(0.72, 1 - (n - 1) * 0.022); }
+  function zombieWaveSpeed(n) { return Math.max(0.82, 1 - (n - 1) * 0.012); }
 
   function spawnZombie(dir) {
     if (!maze || !player) return null;
@@ -4641,6 +4704,7 @@
     ARENA.win = false;
     S.mode = 'over';
     S.hp = 0;
+    lastMode = 'zombie';
     stopZombieRun();
     var wave = Math.max(1, ZW.wave);
     var gold = 30 + ZW.kills * 12 + wave * 14;
@@ -5185,6 +5249,20 @@
     });
   }
 
+  // Restart only what the player was actually playing. The old retry button
+  // launched the dungeon no matter which mode had just ended, which is the
+  // "my modes get mixed up" bug players hit after losing in BR or Zombies.
+  function retryLastMode() {
+    if (lastMode === 'zombie') { startZombieRun({ online: !!inRoom() }); return; }
+    if (lastMode === 'br') {
+      if (inRoom()) { toMenu(); playRoomGame(); return; }
+      startBrSolo();
+      return;
+    }
+    if (lastMode === 'dungeon') { playSolo(); return; }
+    toMenu();
+  }
+
   function startGame(opts) {
     opts = opts || {};
     if (!opts.keepMode) { lastMode = opts.mode || lastMode; }
@@ -5692,7 +5770,7 @@
     if (S.mode === 'playing') {
       S.time += dt;
       S.totalTime += dt;
-      if (invuln > 0) invuln -= dt / 1000;
+      if (player && player.attackAnim > 0) player.attackAnim = Math.max(0, player.attackAnim - dt / 260);
       if (shake > 0) shake = Math.max(0, shake - dt * 0.06);
       if (flash > 0) flash = Math.max(0, flash - dt * 0.0024);
       if (shootCd > 0) shootCd -= dt;
@@ -5974,10 +6052,10 @@
       var cy = clamp(sp.y + (rnd(7) - 3), 2, maze.rows - 3);
       if (!walkable(maze, cx, cy)) { cx = sp.x; cy = sp.y; }
       BOTS.push({
-        cx: cx, cy: cy, fx: cx, fy: cy, hp: 100, alive: true, t: rf() * 6,
+        cx: cx, cy: cy, fx: cx, fy: cy, hp: 100, maxHp: 100, alive: true, t: rf() * 6,
         name: BOT_NAMES[i % BOT_NAMES.length] + ' ' + (1 + rnd(89)),
         shootT: 0, skin: rnd(4), moving: false, target: null, retarget: 0,
-        kills: 0, dir: 'down'
+        kills: 0, dir: 'down', stepMs: 330 + rnd(70), walk: 0, frame: 0
       });
     }
     BR.bots = BOTS.length;
@@ -6037,7 +6115,7 @@
       if (b.target) {
         var dx = b.target.x - b.cx, dy = b.target.y - b.cy;
         if (dx === 0 && dy === 0) b.target = null;
-        else if (b.t > 0.22) {
+        else if (b.t > b.stepMs / 1000) {
           b.t = 0;
           var stepX = dx !== 0 ? Math.sign(dx) : 0;
           var stepY = dx === 0 ? Math.sign(dy) : 0;
@@ -6046,8 +6124,9 @@
           else b.target = null;
         }
       }
-      b.fx = lerp(b.fx, b.cx, 1 - Math.pow(0.0009, dt / 120));
-      b.fy = lerp(b.fy, b.cy, 1 - Math.pow(0.0009, dt / 120));
+      b.walk = b.moving ? Math.min(1, (b.t * 1000) / b.stepMs) : 0;
+      b.fx = lerp(b.fx, b.cx, 1 - Math.exp(-dt / (b.stepMs * 0.45)));
+      b.fy = lerp(b.fy, b.cy, 1 - Math.exp(-dt / (b.stepMs * 0.45)));
 
       // shoot at the player when close enough and roughly in sight
       if (player && S.hp > 0) {
@@ -6073,21 +6152,34 @@
   function drawBot(b) {
     if (!IMG.brHeroes) return;
     var x = isoX(b.fx, b.fy), y = isoY(b.fx, b.fy);
-    var siz = 92;
+    var siz = 112;
     var row = clamp(b.skin, 0, 3);
-    var bob = Math.sin(b.t * 6) * 1.5;
-    drawShadow(x, y + HH * 0.04, siz * 0.22, HH * 0.22, 0.30);
+    // walk cycle: idle / step / step / fire, same layout as the hero sheet
+    var pose = b.walk > 0 ? ((Math.floor(b.walk * 3) % 2) ? 1 : 2) : 0;
+    drawShadow(x, y + HH * 0.04, siz * 0.20, HH * 0.20, 0.30);
     ctx.save();
-    ctx.drawImage(IMG.brHeroes, 0 * 256, row * 256, 256, 256,
-      x - siz * 0.5, y - siz * 0.82 + bob, siz, siz);
+    ctx.drawImage(IMG.brHeroes, pose * 256, row * 256, 256, 256,
+      x - siz * 0.5, y - siz * 0.80, siz, siz);
     ctx.restore();
-    // health pip
-    var w = 26, hp = clamp(b.hp / 100, 0, 1);
-    ctx.fillStyle = 'rgba(6,8,12,0.66)';
-    roundRect(ctx, x - w / 2, y - siz * 0.86, w, 4, 2);
+
+    // Name + health bar. Enemy health is always red so it reads instantly.
+    var frac = clamp(b.hp / (b.maxHp || 100), 0, 1);
+    ctx.save();
+    ctx.font = '600 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,214,208,0.86)';
+    ctx.fillText(b.name, x, y - siz * 0.80 - 10);
+    ctx.restore();
+    var w = 34, bh = 4;
+    var bx = x - w / 2, by = y - siz * 0.80 - 5;
+    ctx.fillStyle = 'rgba(6,8,12,0.74)';
+    roundRect(ctx, bx - 1, by - 1, w + 2, bh + 2, 2.5);
     ctx.fill();
-    ctx.fillStyle = hp > 0.5 ? '#8fd873' : (hp > 0.25 ? '#f2c14e' : '#e8564a');
-    roundRect(ctx, x - w / 2, y - siz * 0.86, w * hp, 4, 2);
+    ctx.fillStyle = '#d8352a';
+    roundRect(ctx, bx, by, w * frac, bh, 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    roundRect(ctx, bx, by, w * frac, bh * 0.45, 2);
     ctx.fill();
   }
 
@@ -6373,6 +6465,7 @@
   function startBrSolo() {
     lastMode = 'br';
     stopZombieRun();
+    if (inRoom()) { flashPrompt('Otaqdasınız — əvvəlcə odadan çıxın', 2200); return; }
     if (inRoom()) zsLeaveRoom();
     startArena({ seed: Math.floor(Math.random() * 2147483647), online: false });
     ARENA.practice = false;
@@ -6526,11 +6619,8 @@
     if (b('btn-restart')) b('btn-restart').addEventListener('click', restartLevel);
     if (b('btn-quit')) b('btn-quit').addEventListener('click', toMenu);
     if (b('btn-next')) b('btn-next').addEventListener('click', nextLevel);
-    if (b('btn-retry')) b('btn-retry').addEventListener('click', function () {
-      if (lastMode === 'zombie') { startZombieRun(); return; }
-      if (lastMode === 'br') { startBrSolo(); return; }
-      startGame({ seed: Math.floor(Math.random() * 2147483647) });
-    });
+    if (b('btn-retry')) b('btn-retry').addEventListener('click', retryLastMode);
+    if (b('btn-restart')) b('btn-restart').addEventListener('click', retryLastMode);
     if (b('btn-menu')) b('btn-menu').addEventListener('click', toMenu);
 
     // browsers only allow audio after a gesture: the first click starts the score
