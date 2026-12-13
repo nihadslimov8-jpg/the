@@ -63,7 +63,13 @@
     gem: [4, 1], skullItem: [5, 1], lantern: [6, 1], torchItem: [7, 1],
     amulet: [0, 2], scroll: [1, 2]
   };
-  var T = { plate: 0, plateDown: 1, spikes: 2, spikesMid: 3, pit: 4, pitDark: 5, gas: 6, gasVent: 7 };
+  // Trap sprite cells. NOTE: this table used to be named `T`, which collided
+  // with the translation helper `T(s)` defined at the top of this file. A var
+  // declaration overwrote the function, so every T(...) call threw
+  // "T is not a function" inside the render/update loop — which killed the
+  // requestAnimationFrame chain and froze the whole game. Kept under a
+  // distinct name now.
+  var TRAPS = { plate: 0, plateDown: 1, spikes: 2, spikesMid: 3, pit: 4, pitDark: 5, gas: 6, gasVent: 7 };
   var U = {
     heartFull: [0, 0], heartHalf: [1, 0], heartEmpty: [2, 0], heartDead: [3, 0],
     battFull: [4, 0], battMid: [5, 0], battLow: [6, 0], battDead: [7, 0],
@@ -1234,15 +1240,24 @@
   }
 
   // Walls are never see-through. The block that would cover the hero keeps its
-  // full opacity and the hero gets a bright silhouette on top instead, so stone
-  // reads as stone from every side.
+  // full opacity and the hero gets a bright ghost repaint on top instead, so
+  // stone reads as stone from every side but you can always see yourself.
   function wallOccludes() { return false; }
 
-  // True when a block sits directly in front of the hero along BOTH iso axes.
-  function heroBehindWall() {
+  // In an isometric view the painter's algorithm sorts sprites by (gx + gy).
+  // A wall at (cx+1, cy+1) sits two depth units in front of the hero, so it is
+  // painted AFTER the hero and its tall extrusion (WALL_H) can swallow the
+  // whole sprite — that is the "personajım görünmür / görünməz olur" report.
+  // The east (cx+1, cy) and south (cx, cy+1) neighbours are also drawn after
+  // the hero but only cover half of it, so they are not treated as full
+  // occlusion (no constant ghosting while walking a corridor).
+  function heroOccluded() {
     if (!player || !maze || S.arena) return false;
     return isWall(player.cx + 1, player.cy + 1);
   }
+
+  // Kept for older callers: same test, narrower old name.
+  function heroBehindWall() { return heroOccluded(); }
 
   // The wall in front of the hero stays solid — the hero is never drawn through
   // stone. A small pulsing chevron above the block marks where you are.
@@ -1618,12 +1633,12 @@
     var armed = tr.cool > 0;
     ctx.save();
     ctx.globalAlpha = 0.95;
-    ctx.drawImage(IMG.traps, T.plate * SRC, 0, SRC, SRC,
+    ctx.drawImage(IMG.traps, TRAPS.plate * SRC, 0, SRC, SRC,
       x - HW * 0.9, y - HH * 0.9, HW * 1.8, HH * 1.8);
     if (armed) {
       var a = clamp((tr.cool - 0.9) / 1.1, 0, 1);
       ctx.globalAlpha = 0.4 + Math.min(1, tr.cool) * 0.5;
-      ctx.drawImage(IMG.traps, T.spikes * SRC, 0, SRC, SRC,
+      ctx.drawImage(IMG.traps, TRAPS.spikes * SRC, 0, SRC, SRC,
         x - HW * 0.9, y - HH * 1.55, HW * 1.8, HH * 1.95);
       ctx.restore();
       // warning shimmer
@@ -1751,6 +1766,56 @@
       }
       ctx.restore();
     }
+  }
+
+  // When stone blocks in front would hide the hero, a semi-transparent copy of
+  // the hero is repainted on top of everything. The world still reads as solid
+  // stone (walls keep full opacity) but the player is NEVER invisible — you can
+  // always see exactly where you stand, which was the core complaint.
+  function drawPlayerGhost() {
+    if (!player || !heroOccluded()) return;
+    var p = player;
+    var x = isoX(p.fx, p.fy), y = isoY(p.fx, p.fy);
+    var sz = SRC * PLAYER_SCALE;
+    var hero = heroSheetFrame(p);
+    if (hero) sz = 118;
+    var px = x - sz / 2, py = y - sz * 0.70;
+    var bob = p.walk ? stepBob(p.walk) * 2.1 : 0;
+    py -= bob;
+    var col = clamp(p.frame, 0, 5);
+    var row = DIR_IDX[p.dir] || 0;
+    var sx = hero ? hero.sx : col * SRC;
+    var sy = hero ? hero.sy : row * SRC;
+    var ss = hero ? hero.s : SRC;
+    var img = hero ? hero.img : IMG.player;
+    if (!img) return;
+    var pulse = 0.52 + 0.10 * Math.sin(performance.now() * 0.005);
+
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    // soft glow so the ghost pops even over dark stone
+    drawGlow(x, y - sz * 0.42, sz * 0.62, '255,214,150', 0.24);
+    ctx.save();
+    if (p.dir === 'left') {
+      ctx.translate(x + sz / 2, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, sx, sy, ss, ss, -sz / 2, py, sz, sz);
+    } else {
+      ctx.drawImage(img, sx, sy, ss, ss, px, py, sz, sz);
+    }
+    ctx.restore();
+    // crisp outline of the hero's cell so the position is unmistakable
+    ctx.globalAlpha = 0.30;
+    ctx.strokeStyle = 'rgba(255,226,168,0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y - HH * 0.62);
+    ctx.lineTo(x + HW * 0.62, y);
+    ctx.lineTo(x, y + HH * 0.62);
+    ctx.lineTo(x - HW * 0.62, y);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
   }
 
   function roundRect(c, x, y, w, h, r) {
@@ -2472,6 +2537,8 @@
     }
 
     drawHeroMarker();
+    // repaint the hero on top when a front wall would hide it
+    drawPlayerGhost();
 
     // projectiles + particles live in world space too
     for (var pj = 0; pj < projectiles.length; pj++) drawProjectile(projectiles[pj]);
@@ -3344,6 +3411,16 @@
   }
 
   function monsterStep(m, nx, ny, speedMs) {
+    // Walls block EVERY mode. Previously this walkability test only ran for
+    // online zombies, so a stale path or a rounding edge in a solo labyrinth
+    // run could park a beast inside solid stone — the "divarların içindən
+    // keçir" report. Player tiles are always open cells, so this check never
+    // stops a legitimate bite step.
+    if (!walkable(maze, nx, ny)) {
+      m.path = null;
+      m.moving = false;
+      return;
+    }
     if (m.zombie && NET && NET.isOnline()) {
       var blocked = false;
       for (var rid in remotes) {
@@ -3353,8 +3430,8 @@
         if (Math.round(rr0.fx != null ? rr0.fx : rr0.cx) === nx &&
             Math.round(rr0.fy != null ? rr0.fy : rr0.cy) === ny) { blocked = true; break; }
       }
-      if (!blocked && !(player && player.cx === nx && player.cy === ny) &&
-          !walkable(maze, nx, ny)) {
+      if (blocked) {
+        // another player is standing there: wait, never overlap them
         m.path = null;
         return;
       }
@@ -5863,8 +5940,25 @@
   }
 
   // ---------------------------------------------------------- loop
+  // The whole tick is wrapped in try/catch. Any unexpected exception used to
+  // abort frame() before its requestAnimationFrame() call, which stopped the
+  // loop for good: the screen froze, the hero vanished mid-frame and no input
+  // worked any more. Now a failing subsystem can never kill the loop.
   function frame(ts) {
-    var dt = lastTs ? Math.min(ts - lastTs, 60) : 16;
+    try {
+      frameBody(ts);
+    } catch (e) {
+      if (window.console && console.error) console.error('[SZ] frame error:', e && e.stack ? e.stack : e);
+      // Reset transform so a half-drawn frame can't leave the canvas squashed
+      try { ctx.setTransform(1, 0, 0, 1, 0, 0); } catch (e2) { }
+      try { ctx.globalAlpha = 1; } catch (e3) { }
+      try { ctx.globalCompositeOperation = 'source-over'; } catch (e4) { }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function frameBody(ts) {
+    var dt = lastTs ? Math.min(Math.max(0, ts - lastTs), 60) : 16;
     lastTs = ts;
 
     if (S.mode === 'playing') {
@@ -5942,7 +6036,6 @@
     }
 
     if (S.mode !== 'menu' && S.mode !== 'loading') render();
-    requestAnimationFrame(frame);
   }
 
   // ============================================================
