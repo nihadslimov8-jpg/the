@@ -5514,7 +5514,7 @@
   }
 
   function lobbyProfile() {
-    return { name: safeName(LOBBY.name), color: LOBBY.color, hp: S.maxHp, level: 1, weapon: STARTER };
+    return { name: safeName(LOBBY.name), color: LOBBY.color, hp: S.maxHp, level: 1, weapon: STARTER, skin: SAVE.skin };
   }
 
   // Every client derives the map from the room code, so a joiner only needs the
@@ -6259,9 +6259,7 @@
       put(mx + 1, my, BRB.crates, 1.1);
       // a supply chest inside the camp
       chests.push({ id: 'poi' + mx + '_' + my, cx: mx + 1, cy: my + 1, open: false, kind: 'weapon', weapon: pick(Object.keys(WEAPONS)), openT: 0 });
-      // sandbags make the camp defensible
-      m.grid[idx(mx - 1, my + 1)] = 1;
-      m.grid[idx(mx + 1, my - 1)] = 1;
+      // sandbag divarları yalnız dekorativdir — keçid bağlanmır (xəritə bloklanmasın)
     }
 
     // ---- ruined colosseum: a big landmark in the middle of the field

@@ -1331,3 +1331,8 @@
   border-color: rgba(226, 182, 92, .42);
   box-shadow: 0 0 46px rgba(226, 182, 92, .22), inset 0 0 46px rgba(255, 200, 100, .14);
 }
+
+/* ümumi gizlətmə qaydası (bütün löbbi blokları üçün) */
+.hidden { display: none !important; }
+.tool-btn svg { width: 15px; height: 15px; fill: currentColor; display: block; }
+.btn-play .play-ico svg { width: 15px; height: 15px; fill: currentColor; display: block; }

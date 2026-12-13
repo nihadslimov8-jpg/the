@@ -32,8 +32,8 @@
   var POS_GAP = 85;
   var MAX_EV_PER_SEC = 14;
   var RECONNECT_MAX = 8;
-  var ROOM_AD_MS = 9000;
-  var ROOM_TTL = 32000;
+  var ROOM_AD_MS = 2500;
+  var ROOM_TTL = 14000;
 
   var PALETTE = ['#f2c14e', '#67d5c1', '#8fb8ff', '#ff8fa8', '#b6e06a', '#d9a3ff', '#ffb46b', '#7ee0f0'];
 
@@ -422,6 +422,7 @@
       if (typeof d.lv === 'number') p.lv = d.lv;
       p.level = p.lv || 1;
       p.weapon = d.w || p.weapon;
+      if (d.s) p.skin = d.s;
       if (d.x != null) { p.x = d.x; p.y = d.y; }
       p.dead = !!d.dead || (typeof p.hp === 'number' && p.hp <= 0);
       p.ts = Date.now();
@@ -465,6 +466,7 @@
       this._publish('pres', {
         i: this.selfId, n: p.name || this.name, c: p.color || this.selfColor(),
         hp: p.hp == null ? 100 : p.hp, lv: p.level || 1, w: p.weapon || null,
+        s: p.skin || null,
         x: p.x, y: p.y, dead: !!p.dead, ts: Date.now()
       });
     },
@@ -478,7 +480,8 @@
       var n = Object.keys(this.players).length + 1;
       this._send(publishPacket(NS + '/rooms/' + this.roomCode, enc(JSON.stringify({
         mode: this.roomMode, cap: this.roomCap, n: n,
-        name: (this.profile && this.profile.name) || this.name, ts: Date.now()
+        name: (this.profile && this.profile.name) || this.name,
+        s: (this.profile && this.profile.skin) || null, ts: Date.now()
       })), true));
     },
 
@@ -624,6 +627,14 @@
     setRoomMode: function (mode, cap) {
       this.roomMode = mode === 'br' ? 'br' : 'coop';
       if (cap) this.roomCap = Math.max(2, Math.min(10, cap));
+      this._advertiseRoom();
+    },
+
+    // Profil (ad, rəng, skin) dəyişəndə dərhal hamıya elan et.
+    setProfile: function (profile) {
+      if (!profile) return;
+      this.profile = profile;
+      this._announcePresence();
       this._advertiseRoom();
     },
 
