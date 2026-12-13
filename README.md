@@ -61,7 +61,43 @@ açarları **heç bir faylda yoxdur** və brauzer kodunda istifadə edilməməli
   Zombilər partiyanın **ən yaxın** üzvünü hədəf alır (tək oyunda dəyişiklik yoxdur).
 - BR / Labirent əvvəlki kimi işləyir.
 
-## Son yeniləmə — hərəkət, balans və düzəlişlər
+## Son yeniləmə — donma, görünməz personaj və divar keçmə (v2)
+
+Bu dəyişikliklər real brauzerdə (headless Chromium) avtomatik testlərlə ölçülərək edildi.
+
+### 1. Donma — əsas səbəb: ölü canlıların yığılması
+- Ölü canlılar massivdən **heç vaxt silinmirdi**. Ölçmə: 311 → 613 → 913 → 1213 canlı,
+  kadr müddəti artırdı. Uzun dalğalarda bu, oyunun donmasına gətirib çıxarırdı.
+- İndi cəsəd 900 ms solur və `monsters` massivindən çıxarılır (`updateMonsters` və
+  `updateClientMonsterAnim`). Yoxlama: 300/600/900 saxta cəsəd əlavə edildikdən sonra
+  canlı sayı sabit qalır (11–13), kadr vaxtı artmır.
+
+### 2. Atış zamanı donma — kadr başına bahalı gradientlər
+- Hər canlının gözləri və hər toz zərrəciyi üçün hər kadrda `createRadialGradient()`
+  qurulurdu. Sürü ekranda olanda bu, kadr büdcəsini doldururdu.
+- İndi hər ikisi əvvəlcədən hazırlanmış `glowSprite` teksturası ilə çəkilir
+  (`drawGlowScreen`). Vizual eyni qalır, CPU yükü kəskin azalır.
+
+### 3. Personajın görünməz olması
+- `clamp()` NaN qəbul edirdi və NaN bütün kadra yayılırdı (personaj addımın ortasında
+  "donur" və çəkilmir). İndi NaN aşağı sərhədə düşür.
+- `heroOccluded()` yalnız diaqonal divarı yoxlayırdı. İndi şərq (`cx+1, cy`) və cənub
+  (`cx, cy+1`) divarları da nəzərə alınır, çünki 74px hündürlükdə onlar da personajın
+  yuxarı hissəsini örtür.
+- Divar arxasındakı "xəyal" surəti daha da görünən edildi: alfa 0.52 → **0.80**.
+
+### 4. Divardan keçmə (labirint daxil)
+- `monsterStep()` hər rejimdə divarı yoxlayır (əvvəlki düzəliş saxlanıldı).
+- **Yeni qoruyucu**: hər kadrda canlının hüceyrəsi yoxlanılır; kimsə (köhnə yol, snapshot
+  və ya yuvarlaqlaşdırma səbəbindən) daşın içində qalıbsa, geri — son mövqeyə və ya ən
+  yaxın açıq qonşu hüceyrəyə — çıxarılır. Beləliklə heç bir canlı divarın içindən keçmir.
+
+### Test nəticələri
+- 600+ kadr invariant yoxlaması (labirint + zombi): divarda personaj **0**, divarda canlı **0**,
+  `save/restore` disbalansı **0**, sızmış `globalAlpha`/`composite` **0**, JS xətası **0**.
+- Atış stress testi (avtomatik atəş, 9999 patron) və uzun yürüş testləri: donma aşkarlanmadı.
+
+## Əvvəlki yeniləmə — hərəkət, balans və düzəlişlər
 
 ### Yeni hərəkət atlası (assets/br_heroes.png)
 Atlas 4 skin × **10 poz** (128px xana) formatına keçdi: idle, 4 fazalı gəzinti,

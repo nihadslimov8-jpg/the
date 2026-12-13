@@ -335,7 +335,14 @@
   }
 
   // ---------------------------------------------------------- utils
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  // NaN-safe: Math.min/max comparisons alone let a NaN slip through, which used
+  // to poison step/camera math and freeze the hero mid-step (he then also stop-
+  // ped being drawn because his screen position became NaN). A NaN now falls
+  // back to the low bound instead of silently spreading through the frame.
+  function clamp(v, a, b) {
+    if (v !== v) return a;            // NaN guard
+    return v < a ? a : v > b ? b : v;
+  }
   function lerp(a, b, t) { return a + (b - a) * t; }
   // Even acceleration and braking on both ends of a step. The old curve shoved
   // the hero forward instantly and let it glide, which read as a stutter and
@@ -1253,7 +1260,13 @@
   // occlusion (no constant ghosting while walking a corridor).
   function heroOccluded() {
     if (!player || !maze || S.arena) return false;
-    return isWall(player.cx + 1, player.cy + 1);
+    // Any of the three blocks painted after the hero can hide part of the
+    // sprite. The diagonal one swallows it whole; the east/south ones cover its
+    // upper body once the wall extrusion is 74px tall. All three count now, so
+    // the hero is never lost behind stone (the "personaj görünmür" report).
+    return isWall(player.cx + 1, player.cy + 1) ||
+      isWall(player.cx + 1, player.cy) ||
+      isWall(player.cx, player.cy + 1);
   }
 
   // Kept for older callers: same test, narrower old name.
@@ -1644,7 +1657,7 @@
       // warning shimmer
       var shim = 0.35 + Math.sin(performance.now() * 0.02) * 0.15;
       drawGlow(x, y - 6, HW * 0.9, '255,90,60', 0.5 * a * shim);
-      return;
+      return;   // restore() above already balanced the save() at the top
     }
     ctx.restore();
   }
@@ -1789,7 +1802,9 @@
     var ss = hero ? hero.s : SRC;
     var img = hero ? hero.img : IMG.player;
     if (!img) return;
-    var pulse = 0.52 + 0.10 * Math.sin(performance.now() * 0.005);
+    // Higher floor than before: even at the darkest point of the pulse the
+    // silhouette stays clearly readable against cold stone.
+    var pulse = 0.80 + 0.10 * Math.sin(performance.now() * 0.005);
 
     ctx.save();
     ctx.globalAlpha = pulse;
@@ -2192,25 +2207,22 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'lighter';
 
-    // monster eyes burn through the dark
-    for (var i = 0; i < monsters.length; i++) {
-      var m = monsters[i];
-      if (m.state === 'dead') continue;
-      if (S.arena) continue;   // broad daylight: no glowing eyes outdoors
-      var mx = (isoX(m.fx, m.fy) - cam.x) * z + vs.w / 2;
-      var my = (isoY(m.fx, m.fy) - cam.y) * z + vs.h / 2 - 32 * z;
-      var hunting = (m.state === 'hunt' || m.state === 'dash' || m.state === 'windup');
-      var pul = 0.62 + 0.38 * Math.sin(t * (hunting ? 8 : 4.2) + i * 1.7);
-      var r = 24 * z * (hunting ? 1.3 : 1);
-      var g = ctx.createRadialGradient(mx, my, 0, mx, my, r);
-      var inten = hunting ? 0.5 : 0.3;
-      g.addColorStop(0, 'rgba(255,' + (hunting ? '200,110' : '92,40') + ',' + (inten * pul) + ')');
-      g.addColorStop(0.4, 'rgba(255,44,16,' + (inten * pul * 0.5) + ')');
-      g.addColorStop(1, 'rgba(255,30,10,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(mx, my, r, 0, Math.PI * 2);
-      ctx.fill();
+    // monster eyes burn through the dark. Uses the baked glow sprite instead of
+    // building a radial gradient per beast per frame — with a horde on screen
+    // that was the single most expensive part of the frame and made long waves
+    // stutter.
+    if (!S.arena) {
+      for (var i = 0; i < monsters.length; i++) {
+        var m = monsters[i];
+        if (m.state === 'dead') continue;
+        var mx = (isoX(m.fx, m.fy) - cam.x) * z + vs.w / 2;
+        var my = (isoY(m.fx, m.fy) - cam.y) * z + vs.h / 2 - 32 * z;
+        var hunting = (m.state === 'hunt' || m.state === 'dash' || m.state === 'windup');
+        var pul = 0.62 + 0.38 * Math.sin(t * (hunting ? 8 : 4.2) + i * 1.7);
+        var r = 24 * z * (hunting ? 1.3 : 1);
+        drawGlowScreen(mx, my, r, hunting ? '255,120,60' : '255,72,30',
+          (hunting ? 0.46 : 0.28) * pul);
+      }
     }
 
     // lens flare in front of the lamp
@@ -2229,18 +2241,16 @@
       ctx.fill();
     }
 
-    // dust motes
-    for (var d = 0; d < (S.arena ? 0 : dust.length); d++) {
-      var p = dust[d];
-      var dx = (isoX(p.gx, p.gy) - cam.x) * z + vs.w / 2;
-      var dy = (isoY(p.gx, p.gy) - cam.y) * z + vs.h / 2 - p.z * z - Math.sin(t * 0.7 + p.ph) * 12 * z;
-      var dd = Math.hypot(dx - vs.w / 2, dy - vs.h / 2);
-      if (dd > HW * 4.6 * z) continue;
-      var dg = ctx.createRadialGradient(dx, dy, 0, dx, dy, 4.5 * z);
-      dg.addColorStop(0, 'rgba(255,230,186,' + (p.a * 0.5) + ')');
-      dg.addColorStop(1, 'rgba(255,200,140,0)');
-      ctx.fillStyle = dg;
-      ctx.fillRect(dx - 5 * z, dy - 5 * z, 10 * z, 10 * z);
+    // dust motes — baked sprite again, no per-mote gradient
+    if (!S.arena) {
+      for (var d = 0; d < dust.length; d++) {
+        var p = dust[d];
+        var dx = (isoX(p.gx, p.gy) - cam.x) * z + vs.w / 2;
+        var dy = (isoY(p.gx, p.gy) - cam.y) * z + vs.h / 2 - p.z * z - Math.sin(t * 0.7 + p.ph) * 12 * z;
+        var dd = Math.hypot(dx - vs.w / 2, dy - vs.h / 2);
+        if (dd > HW * 4.6 * z) continue;
+        drawGlowScreen(dx, dy, 5 * z, '255,230,186', p.a * 0.5);
+      }
     }
 
     if (flash > 0) {
@@ -3493,7 +3503,35 @@
       m.anim += dt * 0.005;
       if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt * 0.005);
 
-      if (m.state === 'dead') { m.deadT += dt; continue; }
+      if (m.state === 'dead') {
+        // Corpse fade is short. Once it is over the body must leave the array:
+        // it used to stay forever, so every wave piled invisible monsters into
+        // the render + AI loops (measured 311 -> 1213 over a few waves). That
+        // growth is what made long runs stutter and eventually freeze.
+        m.deadT += dt;
+        if (m.deadT > 900) { monsters.splice(i, 1); i--; }
+        continue;
+      }
+
+      // A body that somehow sits inside solid stone is pushed back out instead
+      // of being rendered through the wall (the "divardan keçir" report).
+      if (maze && !walkable(maze, Math.round(m.cx), Math.round(m.cy))) {
+        var bx = m.ax != null ? m.ax : m.cx, by = m.ay != null ? m.ay : m.cy;
+        if (walkable(maze, Math.round(bx), Math.round(by))) {
+          m.cx = m.ax; m.cy = m.ay; m.fx = m.ax; m.fy = m.ay;
+        } else {
+          var spot = null;
+          for (var nd = 0; nd < 4 && !spot; nd++) {
+            var dv = DIRV[DIRS[nd]];
+            if (walkable(maze, Math.round(m.cx) + dv.x, Math.round(m.cy) + dv.y)) {
+              spot = { x: Math.round(m.cx) + dv.x, y: Math.round(m.cy) + dv.y };
+            }
+          }
+          if (spot) { m.cx = spot.x; m.cy = spot.y; m.fx = spot.x; m.fy = spot.y; }
+        }
+        m.moving = false;
+        m.path = null;
+      }
 
       if (m.moving) {
         m.t += dt;
@@ -4092,7 +4130,11 @@
       var m = monsters[i];
       m.anim += dt * 0.005;
       if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt * 0.005);
-      if (m.state === 'dead') { m.deadT += dt; continue; }
+      if (m.state === 'dead') {
+        m.deadT += dt;
+        if (m.deadT > 900) { monsters.splice(i, 1); i--; }
+        continue;
+      }
       if (m.rx === undefined) continue;
       var k = 1 - Math.pow(0.0006, dt / 1000);
       m.fx = lerp(m.fx, m.rx, k);
@@ -6318,7 +6360,6 @@
 
   function updateBots(dt) {
     if (!S.arena || !BOTS.length || ARENA.over) return;
-    var now = performance.now();
     for (var i = 0; i < BOTS.length; i++) {
       var b = BOTS[i];
       if (!b.alive) continue;
